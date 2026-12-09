@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -10,8 +11,6 @@ from app.modules.connected_accounts.policies import validate_transition
 from app.modules.connected_accounts.schema import ConnectedAccountResponse
 
 logger = logging.getLogger(__name__)
-
-Account = dict[str, Any]
 
 
 async def get_account(
@@ -34,6 +33,9 @@ async def get_account(
         raise NotFoundException("Connected account not found")
 
     return account
+
+
+ 
 
 
 async def disconnect_account(
@@ -65,7 +67,7 @@ async def disconnect_account(
             PlatformAccountStatus.DISCONNECTED,
         )
 
-        updated = await repository.mark_disconnected(
+        updated = await repository.force_disconnected(
             conn,
             org_id=org_id,
             account_id=account_id,
@@ -75,35 +77,3 @@ async def disconnect_account(
             raise ConflictException("Account could not be disconnected")
 
         return updated
-
-
-async def mark_expired(
-    org_id: UUID,
-    account_id: UUID,
-) -> bool:
-    """INTERNAL (workers). active -> expired."""
-
-    async with transaction() as conn:
-        account = await repository.lock_by_id(
-            conn,
-            org_id=org_id,
-            account_id=account_id,
-        )
-
-        if account is None or account.status != PlatformAccountStatus.ACTIVE.value:
-            return False
-
-        current_status = PlatformAccountStatus(account.status)
-
-        validate_transition(
-            current_status,
-            PlatformAccountStatus.EXPIRED,
-        )
-
-        updated = await repository.mark_expired(
-            conn,
-            org_id=org_id,
-            account_id=account_id,
-        )
-
-        return updated is not None

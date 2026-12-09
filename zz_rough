@@ -1,0 +1,191 @@
+
+docker compose up -d
+uvicorn app.main:app --reload
+
+stop the server
+
+
+
+# Connected Accounts – Service Layer Context
+
+**File:** `app/modules/connected_accounts/service.py`
+
+## 1. Responsibility
+
+Handles business logic for connected Instagram/platform accounts.
+
+Responsibilities:
+- Connect and store platform accounts.
+- Retrieve connected accounts.
+- Disconnect accounts.
+- Mark expired accounts.
+- Validate account status transitions.
+- Enforce organization-level access.
+
+Database operations must go through `repository.py`.
+
+## 2. Existing Functions
+
+### `get_account()`
+
+```python
+async def get_account(
+    org_id: UUID | None,
+    account_id: UUID,
+) -> ConnectedAccountResponse
+```
+
+**Purpose:** Retrieve a connected account belonging to an organization.
+
+**Parameters:**
+- `org_id`: Organization UUID. Required for authorization.
+- `account_id`: Connected account UUID.
+
+**Behavior:**
+1. Rejects missing organization ID with `ForbiddenException`.
+2. Calls `repository.get_by_id()`.
+3. Raises `NotFoundException` if the account does not exist.
+4. Returns `ConnectedAccountResponse`.
+
+### `connect_account()`
+
+```python
+async def connect_account(
+    org_id: UUID | None,
+    account_id: UUID,
+    connected_by_user_id: UUID | None,
+    platform: str,
+    platform_account_id: str,
+    account_name: str | None,
+    username: str | None,
+    access_token_encrypted: str,
+    token_expires_at: datetime | None,
+    metadata: dict[str, Any],
+) -> ConnectedAccountResponse
+```
+
+**Purpose:** Store a newly connected external platform account.
+
+**Parameters:**
+- `org_id`: Organization UUID.
+- `account_id`: Newly generated connected account UUID.
+- `connected_by_user_id`: User who connected the account.
+- `platform`: Platform identifier (e.g. Instagram).
+- `platform_account_id`: External platform account ID.
+- `account_name`: Display name, optional.
+- `username`: Platform username, optional.
+- `access_token_encrypted`: Encrypted access token. Never pass a raw token.
+- `token_expires_at`: Token expiration datetime, optional.
+- `metadata`: Additional platform account metadata.
+
+**Behavior:**
+1. Validates organization ID.
+2. Gets database pool using `get_pool()`.
+3. Calls `repository.insert()`.
+4. Raises `ConflictException` if insertion fails.
+5. Returns the created account.
+
+OAuth authorization, token exchange, and token encryption happen outside this service function.
+
+### `disconnect_account()`
+
+```python
+async def disconnect_account(
+    org_id: UUID | None,
+    account_id: UUID,
+) -> ConnectedAccountResponse
+```
+
+**Purpose:** Disconnect an account and remove its stored token.
+
+**Behavior:**
+1. Validates organization ID.
+2. Opens a database transaction.
+3. Locks the account using `repository.lock_by_id()`.
+4. Raises `NotFoundException` if missing.
+5. Returns immediately if already disconnected.
+6. Validates the status transition.
+7. Calls `repository.mark_disconnected()`.
+8. Raises `ConflictException` if updating fails.
+9. Returns the updated account.
+
+### `mark_expired()`
+
+```python
+async def mark_expired(
+    org_id: UUID,
+    account_id: UUID,
+) -> bool
+```
+
+**Purpose:** Internal worker operation to mark an active account as expired.
+
+**Behavior:**
+1. Opens a database transaction.
+2. Locks the account.
+3. Returns `False` if missing or not active.
+4. Validates the status transition.
+5. Calls `repository.mark_expired()`.
+6. Returns whether the update succeeded.
+
+**Access:** Internal worker use, not a public API operation.
+
+## 3. Dependencies
+
+The service currently depends on:
+
+- `repository.py` – Database operations.
+- `get_pool()` – Database connection pool.
+- `transaction()` – Transaction management.
+- `ForbiddenException`
+- `NotFoundException`
+- `ConflictException`
+- `PlatformAccountStatus`
+- `validate_transition()`
+- `ConnectedAccountResponse`
+- `UUID`
+- `datetime`
+- `Any`
+
+## 4. Architectural Rules
+
+When modifying this file:
+
+1. Keep business logic inside the service layer.
+2. Never write SQL directly in this file.
+3. All database access must go through repository functions.
+4. Use `async/await` for asynchronous operations.
+5. Use transactions for operations requiring atomicity and row locking.
+6. Always enforce organization-level authorization where applicable.
+7. Use existing application exceptions.
+8. Validate account status transitions using `validate_transition()`.
+9. Never expose or log access tokens.
+10. Preserve existing function signatures unless a change is necessary.
+
+## 5. Important Boundaries
+
+This service is responsible for account lifecycle management.
+
+It is NOT responsible for:
+- Instagram OAuth authorization.
+- OAuth callback handling.
+- External API requests.
+- Token encryption/decryption implementation.
+- HTTP request/response handling.
+- Direct SQL queries.
+- Background task orchestration.
+
+Those responsibilities belong to their respective integration, router, security, repository, or worker components.
+
+## 6. Instructions for AI
+
+When working on this file:
+
+- First understand the existing implementation.
+- Do not recreate existing functions unnecessarily.
+- Generate only the requested changes.
+- Follow the existing repository interfaces.
+- Do not introduce new dependencies or architectural layers without justification.
+- If required repository functionality is missing, identify it before assuming it exists.
+- Keep implementations simple, secure, and production-oriented.
+- Do not invent additional business requirements.

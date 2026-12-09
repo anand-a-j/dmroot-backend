@@ -74,7 +74,7 @@ def to_inbound_event(
     external_account_id: str,
     external_event_id: str,
     payload: dict[str, Any],
-    organization_id: UUID,
+    org_id: UUID,
     connected_account_id: UUID,
     webhook_event_id: UUID,
 ) -> InboundEvent | None:
@@ -82,7 +82,7 @@ def to_inbound_event(
     common: dict[str, Any] = {
         "platform": c.PLATFORM_INSTAGRAM,
         "event_type": event_type,
-        "organization_id": organization_id,
+        "org_id": org_id,
         "connected_account_id": connected_account_id,
         "webhook_event_id": webhook_event_id,
         "external_account_id": external_account_id,

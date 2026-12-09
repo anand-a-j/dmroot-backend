@@ -52,7 +52,7 @@ class ConnectionGrant:
     grandted_permissions: tuple[str, ...]
 
 
-class LoginStrategry(Protocol):
+class MetaLoginStrategy(Protocol): 
     setup: InstagramLoginSetup
 
     def build_authorize_url(self, *, state: str) -> str: ...
@@ -92,7 +92,7 @@ def _expiry(expires_in: Any, now: datetime) -> datetime | None:
 class InstagramLoginStrategy:
     setup = InstagramLoginSetup.INSTAGRAM_LOGIN
 
-    def build_autorize_url(self, *, state: str) -> str:
+    def build_authorize_url(self, *, state: str) -> str:
         params = {
             "client_id": settings.instagram_app_id,
             "redirect_url": settings.meta_oauth_redirect_uri,
@@ -282,11 +282,14 @@ class UnifiedLoginStrategy:
         ]
 
 
-# _STRATEGIES: dict[InstagramLoginSetup, LoginStrategy] = {
-#     InstagramLoginSetup.UNIFIED: UnifiedLoginStrategy(),
-#     InstagramLoginSetup.INSTAGRAM_LOGIN: InstagramLoginStrategy(),
-# }
+_STRATEGIES: dict[InstagramLoginSetup, MetaLoginStrategy] = {
+    InstagramLoginSetup.UNIFIED: UnifiedLoginStrategy(),
+    InstagramLoginSetup.INSTAGRAM_LOGIN: InstagramLoginStrategy(),
+}
 
 
-# def get_login_strategy(setup: InstagramLoginSetup) -> LoginStrategy:
-#     return _STRATEGIES[setup]
+def get_login_strategy(setup: InstagramLoginSetup) -> MetaLoginStrategy:
+    try:
+        return _STRATEGIES[setup]
+    except KeyError:
+        raise MetaOAuthError(f"Unsupported Instagram login setup: {setup}") from None
