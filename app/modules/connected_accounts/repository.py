@@ -22,7 +22,7 @@ Rules:
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -205,6 +205,7 @@ async def find_live_owner_org_id(
         platform,
         platform_account_id,
     )
+
 
 async def insert_connected_account(
     db: DBExecutor,
@@ -528,6 +529,35 @@ async def get_token_context(
 
 
 # TOKEN MAINTENANCE / BACKGROUND JOB OPERATIONS
+async def list_due_for_refresh(
+    db: DBExecutor,
+    *,
+    lead: timedelta,
+    min_age: timedelta,
+    limit: int,
+) -> list[Any]:
+    """Instagram Login tokens that expire soon and are old enough to refresh."""
+    return await db.fetch(
+        f"""
+        SELECT id, org_id, platform_account_id, {_TOKEN} AS ciphertext
+          FROM connected_accounts
+         WHERE platform = $1
+           AND status = 'active'
+           AND auth_flow = 'instagram_login'
+           AND {_TOKEN} IS NOT NULL
+           AND token_expires_at IS NOT NULL
+           AND token_expires_at < now() + $2::interval
+           AND COALESCE(token_issued_at, '-infinity'::timestamptz) < now() - $3::interval
+         ORDER BY token_expires_at
+         LIMIT $4
+        """,
+        c.PLATFORM_INSTAGRAM,
+        lead,
+        min_age,
+        limit,
+    )
+
+
 async def list_overdue(
     db: DBExecutor,
     *,
@@ -612,6 +642,28 @@ async def update_token(
     )
 
     return row is not None
+
+
+async def mark_expired(
+    db: DBExecutor,
+    org_id: UUID,
+    account_id: UUID,
+) -> ConnectedAccountResponse | None:
+    """active -> expired. Returns None if the row is not currently active."""
+    row = await db.fetchrow(
+        f"""
+        UPDATE connected_accounts
+        SET status = 'expired'
+        WHERE id = $1 AND org_id = $2 AND status = 'active'
+        RETURNING {_COLUMNS},
+        """,
+        account_id,
+        org_id,
+    )
+    if row is None:
+        return None
+
+    return ConnectedAccountResponse.model_validate(record_to_dict(row))
 
 
 # META WEBHOOK / DEAUTHORIZATION CALLBACK OPERATIONS

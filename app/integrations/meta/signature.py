@@ -24,7 +24,7 @@ from typing import Any
 from app.integrations.meta import meta_constants as c
 
 
-def verify_signture(
+def verify_signature(
     raw_body: bytes,
     header_value: str | None,
     secrets: Iterable[str],

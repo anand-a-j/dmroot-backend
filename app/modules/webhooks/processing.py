@@ -21,7 +21,7 @@ from uuid import UUID
 from app.core.database import get_pool
 from app.integrations.meta import meta_constants as c
 from app.integrations.meta.errors import MetaApiError
-from app.integrations.meta.webhook_parser import to_inbound_event
+from app.integrations.instagram.webhook_parser import to_inbound_event
 from app.modules.webhooks import repository as repo
 from app.modules.webhooks.dispatcher import PermanentEventError, dispatch_inbound_event
 
