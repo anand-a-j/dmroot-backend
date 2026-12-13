@@ -27,8 +27,9 @@ celery_app = Celery(
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
     include=[
-        "app.workers.tasks.webhook_tasks",
-        "app.workers.tasks.token_tasks",
+        "app.modules.webhooks.webhook_tasks",
+        "app.modules.connected_accounts.token_task",
+        "app.workers.tasks.billing_tasks",
     ],
 )
 
@@ -64,9 +65,29 @@ celery_app.conf.update(
             "task": "tokens.expire_overdue",
             "schedule": crontab(minute=15),
         },
+        "billing-apply-scheduled-plan-changes": {
+            "task": "billing.apply_scheduled_plan_changes",
+            "schedule": crontab(minute=5),
+        },
+        "billing-expire-subscriptions": {
+            "task": "billing.expire_subscriptions",
+            "schedule": crontab(minute=10),
+        },
+        "billing-expire-topups": {
+            "task": "billing.expire_topups",
+            "schedule": crontab(minute=20),
+        },
+        "billing-reconcile-usage": {
+            "task": "billing.reconcile_usage",
+            "schedule": crontab(minute=35),
+        },
+        "billing-retry-failed-webhooks": {
+            "task": "billing.retry_failed_webhooks",
+            "schedule": crontab(minute="*/10"),
+        },
     },
 )
 
 
 # Registers startup/shutdown handling for the per-process event loop and pools.
-# import app.workers.runtime  # noqa: E402,F401
+import app.workers.runtime  # noqa: E402,F401

@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.database import close_pool, init_pool
+from app.core.redis import close_redis
 from app.core.exception_handlers import (
     app_exception_handler,
     http_exception_handler,
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_pool()
     logger.info("%s started (env=%s)", settings.app_name, settings.app_env)
     yield
+    await close_redis()
     await close_pool()
     logger.info("%s stopped", settings.app_name)
 

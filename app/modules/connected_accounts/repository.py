@@ -207,6 +207,27 @@ async def find_live_owner_org_id(
     )
 
 
+async def count_live_accounts(
+    db: DBExecutor,
+    *,
+    org_id: UUID,
+    platform: str,
+) -> int:
+    """Count non-disconnected connected accounts for an organization and platform."""
+    val = await db.fetchval(
+        """
+        SELECT COUNT(*)
+        FROM connected_accounts
+        WHERE org_id = $1
+          AND platform = $2
+          AND status <> 'disconnected'
+        """,
+        org_id,
+        platform,
+    )
+    return int(val or 0)
+
+
 async def insert_connected_account(
     db: DBExecutor,
     *,
@@ -217,11 +238,18 @@ async def insert_connected_account(
     platform_account_id: str,
     account_name: str | None,
     username: str | None,
+    access_token_encrypted: str,
+    token_expires_at: datetime | None = None,
+    auth_flow: str = "instagram_login",
+    token_type: str = "instagram_user",
+    business_id: str | None = None,
+    permissions: list[str] | None = None,
+    issued_at: datetime | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> ConnectedAccountResponse | None:
     """
-    Create a connected platform account with basic account details.
-
-    Does not store authentication details.
+    Create a connected platform account with encrypted authentication details.
+    Satisfies connected_accounts_state_check atomically in a single INSERT.
     """
 
     row = await db.fetchrow(
@@ -234,11 +262,19 @@ async def insert_connected_account(
             platform_account_id,
             account_name,
             username,
+            {_TOKEN},
+            token_expires_at,
+            auth_flow,
+            token_type,
+            external_business_id,
+            granted_permissions,
+            token_issued_at,
             status,
+            metadata
         )
         VALUES (
-            $1, $2, $3, $4, $5, $6, $7,
-            'active', $8::jsonb
+            $1, $2, $3, $4, $5, $6, $7, $8, $9,
+            $10, $11, $12, $13, $14, 'active', $15::jsonb
         )
         RETURNING {_COLUMNS}
         """,
@@ -249,11 +285,74 @@ async def insert_connected_account(
         platform_account_id,
         account_name,
         username,
+        access_token_encrypted,
+        token_expires_at,
+        auth_flow,
+        token_type,
+        business_id,
+        permissions or [],
+        issued_at,
+        json.dumps(metadata or {}),
     )
 
     if row is None:
         return None
 
+    return ConnectedAccountResponse.model_validate(record_to_dict(row))
+
+
+async def reactivate_connected_account(
+    db: DBExecutor,
+    *,
+    org_id: UUID,
+    account_id: UUID,
+    connected_by_user_id: UUID | None,
+    account_name: str | None,
+    username: str | None,
+    access_token_encrypted: str,
+    token_expires_at: datetime | None,
+    auth_flow: str,
+    token_type: str,
+    business_id: str | None,
+    permissions: list[str],
+    issued_at: datetime | None,
+) -> ConnectedAccountResponse | None:
+    """Reconnect an existing organization account row atomically."""
+    row = await db.fetchrow(
+        f"""
+        UPDATE connected_accounts
+        SET connected_by_user_id = $3,
+            account_name = $4,
+            username = $5,
+            {_TOKEN} = $6,
+            token_expires_at = $7,
+            auth_flow = $8,
+            token_type = $9,
+            external_business_id = $10,
+            granted_permissions = $11,
+            token_issued_at = $12,
+            status = 'active',
+            disconnected_at = NULL,
+            updated_at = NOW()
+        WHERE id = $1
+          AND org_id = $2
+        RETURNING {_COLUMNS}
+        """,
+        account_id,
+        org_id,
+        connected_by_user_id,
+        account_name,
+        username,
+        access_token_encrypted,
+        token_expires_at,
+        auth_flow,
+        token_type,
+        business_id,
+        permissions,
+        issued_at,
+    )
+    if row is None:
+        return None
     return ConnectedAccountResponse.model_validate(record_to_dict(row))
 
 
@@ -655,7 +754,7 @@ async def mark_expired(
         UPDATE connected_accounts
         SET status = 'expired'
         WHERE id = $1 AND org_id = $2 AND status = 'active'
-        RETURNING {_COLUMNS},
+        RETURNING {_COLUMNS}
         """,
         account_id,
         org_id,

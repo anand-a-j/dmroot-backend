@@ -104,8 +104,11 @@ async def login(payload: LoginRequest, *, user_agent: str | None) -> AuthRespons
     if user["status"] != "active":
         raise ForbiddenException("This account is not active")
 
-    if user["org_id"] is None:
-        raise ForbiddenException("User is not associated with an organization")
+    if user["role"] != UserRole.PLATFORM_ADMIN.value:
+        if user["org_id"] is None:
+            raise ForbiddenException("User is not associated with an organization")
+        if user["org_status"] != "active":
+            raise ForbiddenException("This organization is not active")
 
     tokens = await _issue_tokens(db, user_id=user["id"], user_agent=user_agent)
 

@@ -95,6 +95,23 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://localhost:6379/1"
     celery_result_backend: str = "redis://localhost:6379/2"
 
+    # BILLING & ENTITLEMENTS
+    # -------------------------------
+    payment_provider: Literal[
+        "mock",
+        "manual",
+        "razorpay",
+        "dodo",
+        "paddle",
+        "stripe",
+    ] = "mock"
+    billing_grace_period_days: int = 3
+    entitlement_cache_ttl_seconds: int = 900
+    billing_reservation_stale_minutes: int = 30
+    billing_webhook_max_retries: int = 5
+    billing_trial_days: int = 14
+    billing_webhook_secret: SecretStr | None = None
+
     # META / INSTAGRAM INTEGRATION
     # -------------------------------
 
@@ -354,6 +371,20 @@ class Settings(BaseSettings):
                 "PUBLIC_API_BASE_URL must be a valid HTTPS URL in production"
             )
 
+        return self
+
+    @model_validator(mode="after")
+    def validate_billing_settings(self) -> "Settings":
+        if self.billing_grace_period_days < 0:
+            raise ValueError("BILLING_GRACE_PERIOD_DAYS must be >= 0")
+        if self.entitlement_cache_ttl_seconds <= 0:
+            raise ValueError("ENTITLEMENT_CACHE_TTL_SECONDS must be > 0")
+        if self.billing_reservation_stale_minutes <= 0:
+            raise ValueError("BILLING_RESERVATION_STALE_MINUTES must be > 0")
+        if self.billing_webhook_max_retries < 1:
+            raise ValueError("BILLING_WEBHOOK_MAX_RETRIES must be >= 1")
+        if self.billing_trial_days < 1:
+            raise ValueError("BILLING_TRIAL_DAYS must be >= 1")
         return self
 
 

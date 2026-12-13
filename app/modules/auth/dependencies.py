@@ -64,13 +64,25 @@ async def get_current_user(
 async def get_current_active_user(
     user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> CurrentUser:
-    """Ensure user account and organization are active."""
+    """Ensure user account (and organization for tenant users) are active."""
 
     if user.status != "active":
         raise ForbiddenException("This account is not active")
 
-    if user.org_status != "active":
-        raise ForbiddenException("This organization is not active")
+    if user.role != UserRole.PLATFORM_ADMIN.value:
+        if user.org_id is None or user.org_status != "active":
+            raise ForbiddenException("This organization is not active")
+
+    return user
+
+
+async def get_current_org_user(
+    user: Annotated[CurrentUser, Depends(get_current_active_user)],
+) -> CurrentUser:
+    """Ensure the authenticated user belongs to an active organization."""
+
+    if user.org_id is None or user.org_status != "active":
+        raise ForbiddenException("An active organization membership is required")
 
     return user
 
@@ -111,4 +123,19 @@ require_admin = require_role(
 CurrentUserDep = Annotated[
     CurrentUser,
     Depends(get_current_active_user),
+]
+
+OrgUserDep = Annotated[
+    CurrentUser,
+    Depends(get_current_org_user),
+]
+
+AdminUserDep = Annotated[
+    CurrentUser,
+    Depends(require_admin),
+]
+
+PlatformAdminDep = Annotated[
+    CurrentUser,
+    Depends(require_platform_admin),
 ]

@@ -27,8 +27,11 @@ from app.core.config import settings
 from app.core.database import get_pool
 from app.core.exceptions import (
     ConflictException,
+    FeatureNotAllowedException,
     ForbiddenException,
     LoginSetupUnavailable,
+    QuotaExceededException,
+    SubscriptionRequiredException,
     TokenEncryptionError,
     UnauthorizedException,
 )
@@ -45,6 +48,7 @@ from app.integrations.meta.errors import (
 from app.integrations.meta.meta_constants import InstagramLoginSetup
 from app.modules.connected_accounts import repository as repo
 from app.modules.connected_accounts.providers.instagram import bridge
+from app.modules.entitlements.service import entitlement_service
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +78,7 @@ def _resolve_setup(requested: InstagramLoginSetup | None) -> InstagramLoginSetup
     if requested is not None:
         if requested not in enabled:
             raise LoginSetupUnavailable("This login setup is not enabled", 400)
+        candidates = [requested]
     else:
         candidates = enabled
 
@@ -106,6 +111,20 @@ async def start_connect(
             "An organization is required to connect Instagram",
         )
 
+    # Fast-fail quota check before redirecting to Meta (atomic lock runs again on callback).
+    current_accounts = await repo.count_live_accounts(
+        get_pool(),
+        org_id=org_id,
+        platform=c.PLATFORM_INSTAGRAM,
+    )
+    await entitlement_service.check_static_limit(
+        org_id,
+        bridge.FEATURE_IG_ACCOUNTS,
+        current_accounts,
+        delta=1,
+        raise_on_exceed=True,
+    )
+
     setup = _resolve_setup(login_setup)
     state = secrets.token_urlsafe(32)
     payload = json.dumps({"u": str(user_id), "o": str(org_id), "s": setup.value})
@@ -127,7 +146,7 @@ async def _consume_state(state: str | None) -> _StateContext | None:
     if raw is None:
         return None
     try:
-        data = json.load(raw)
+        data = json.loads(raw)
         return _StateContext(
             user_id=UUID(data["u"]),
             org_id=UUID(data["o"]),
@@ -169,6 +188,8 @@ async def complete_connect(
         failure = await _connect_one(ctx=ctx, grant=grant)
         if failure is None:
             connected += 1
+        else:
+            failed += 1
             first_failure = first_failure or failure
 
     if failed == 0:
@@ -188,6 +209,8 @@ async def _connect_one(ctx: _StateContext, grant: ConnectionGrant) -> str | None
         )
     except ConflictException:
         return "account_in_use"
+    except (QuotaExceededException, FeatureNotAllowedException, SubscriptionRequiredException):
+        return "account_limit_reached"
     except TokenEncryptionError:
         logger.error("instagram_connect_token_encryption_failed")
         return "store_failed"
@@ -202,21 +225,11 @@ async def _connect_one(ctx: _StateContext, grant: ConnectionGrant) -> str | None
     )
     try:
         await client.subscribe_webhooks()
-        db = get_pool()
-        async with db.acquire() as conn:
-            access_token_encrypted = encrypt_token(grant.access_token)
-            await repo.set_auth_details(
-                db=db,
-                org_id=ctx.org_id,
-                account_id=account_id,
-                auth_flow=grant.login_setup.value,
-                token_type=grant.token_type,
-                business_id=grant.business_id,
-                permissions=list(grant.grandted_permissions),
-                issued_at=grant.issued_at,
-                access_token_encrypted=access_token_encrypted,
-                token_expires_at=grant.expires_at,
-            )
+        await bridge.store_auth_details(
+            org_id=ctx.org_id,
+            account_id=account_id,
+            grant=grant,
+        )
     except Exception as exc:
         logger.warning(
             "instagram_connect_subscribe_failed",
@@ -236,12 +249,11 @@ async def _connect_one(ctx: _StateContext, grant: ConnectionGrant) -> str | None
 async def _rollback(org_id: UUID, account_id: UUID) -> None:
     try:
         db = get_pool()
-        async with db:
-            await repo.force_disconnected(
-                db=db,
-                account_id=account_id,
-                org_id=org_id,
-            )
+        await repo.force_disconnected(
+            db=db,
+            account_id=account_id,
+            org_id=org_id,
+        )
     except Exception:
         logger.error(
             "instagram_connect_rollback_failed", extra={"account_id": str(account_id)}

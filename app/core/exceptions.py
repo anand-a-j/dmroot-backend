@@ -103,3 +103,87 @@ class LoginSetupUnavailable(Exception):
         super().__init__(public_message)
         self.public_message = public_message
         self.status_code = status_code
+
+
+class SubscriptionRequiredException(AppException):
+    def __init__(
+        self,
+        message: str = "An active subscription is required to perform this action",
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code="SUBSCRIPTION_INACTIVE",
+            status_code=403,
+            details=details,
+        )
+
+
+class FeatureNotAllowedException(AppException):
+    def __init__(
+        self,
+        message: str = "This feature is not enabled for your current plan",
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code="FEATURE_NOT_ENABLED",
+            status_code=403,
+            details=details,
+        )
+
+
+class QuotaExceededException(AppException):
+    def __init__(
+        self,
+        message: str = "Quota exceeded for this feature",
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code="QUOTA_EXCEEDED",
+            status_code=403,
+            details=details,
+        )
+
+
+class InvalidStateTransitionException(AppException):
+    def __init__(
+        self,
+        message: str = "Invalid billing state transition",
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code="INVALID_STATE_TRANSITION",
+            status_code=409,
+            details=details,
+        )
+
+
+class PaymentProviderException(AppException):
+    def __init__(
+        self,
+        message: str = "Payment provider operation failed",
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code="PAYMENT_PROVIDER_ERROR",
+            status_code=502,
+            details=details,
+        )
+
+
+class WebhookSignatureException(AppException):
+    def __init__(
+        self,
+        message: str = "Invalid webhook signature",
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code="INVALID_WEBHOOK_SIGNATURE",
+            status_code=403,
+            details=details,
+        )

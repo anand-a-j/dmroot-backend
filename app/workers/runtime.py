@@ -35,7 +35,7 @@ _loop: asyncio.AbstractEventLoop | None = None
 async def _startup() -> None:
     await core_database.init_pool()  # ADAPT: creates the asyncpg pool behind
     core_database.get_pool()
-    await core_redis.get_redis()  # ADAPT: creates the client behind get_redis()
+    core_redis.get_redis()  # ADAPT: creates the client behind get_redis()
 
 
 async def _shutdown() -> None:

@@ -149,7 +149,7 @@ def encrypt_token(plaintext: str) -> str:
 
 def decrypt_token(ciphertext: str) -> str:
     try:
-        return _token_cipher().decrypt(ciphertext.encode("ascii")).decode("uft-8")
+        return _token_cipher().decrypt(ciphertext.encode("ascii")).decode("utf-8")
     except InvalidToken:
         raise TokenEncryptionError("Stored token could not be decrypted") from None
 
