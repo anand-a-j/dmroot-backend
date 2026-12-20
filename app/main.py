@@ -9,7 +9,6 @@ from starlette.exceptions import HTTPException
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.database import close_pool, init_pool
-from app.core.redis import close_redis
 from app.core.exception_handlers import (
     app_exception_handler,
     http_exception_handler,
@@ -18,6 +17,7 @@ from app.core.exception_handlers import (
 )
 from app.core.exceptions import AppException
 from app.core.logging import setup_logging
+from app.core.redis import close_redis
 from app.middleware.request_logging import request_logging_middleware
 
 setup_logging(settings.app_env)
