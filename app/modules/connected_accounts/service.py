@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from app.core.database import get_pool, transaction
-from app.core.enum.platform import PlatformAccountStatus
+from app.core.enum.platform import PlatformAccountStatus, Platform
 from app.core.exceptions import ConflictException, ForbiddenException, NotFoundException
 from app.modules.connected_accounts import repository
 from app.modules.connected_accounts.policies import validate_transition
@@ -35,7 +35,18 @@ async def get_account(
     return account
 
 
- 
+async def list_accounts(
+    org_id: UUID,
+    *,
+    platform: Platform | None = None,
+    include_disconnected: bool = False,
+) -> list[ConnectedAccountResponse]:
+    return await repository.list_by_org(
+        get_pool(),
+        org_id=org_id,
+        platform=platform.value if platform is not None else None,
+        include_disconnected=include_disconnected,
+    )
 
 
 async def disconnect_account(

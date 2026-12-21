@@ -54,6 +54,36 @@ _COLUMNS = """
 _TOKEN = "access_token_encrypted"
 
 
+
+async def list_by_org(
+    db: DBExecutor,
+    *,
+    org_id: UUID,
+    platform: str | None = None,
+    include_disconnected: bool = False,
+) -> list[ConnectedAccountResponse]:
+    conditions = ["org_id = $1"]
+    params: list[Any] = [org_id]
+
+    if platform is not None:
+        params.append(platform)
+        conditions.append(f"platform = ${len(params)}")
+
+    if not include_disconnected:
+        conditions.append("status <> 'disconnected'")
+
+    where_sql = " AND ".join(conditions)
+    rows = await db.fetch(
+        f'''
+        SELECT {_COLUMNS}
+        FROM connected_accounts
+        WHERE {where_sql}
+        ORDER BY created_at DESC
+        ''',
+        *params,
+    )
+    return [ConnectedAccountResponse.model_validate(dict(row)) for row in rows]
+
 # CORE CONNECTED ACCOUNT OPERATIONS
 async def get_by_id(
     db: DBExecutor,

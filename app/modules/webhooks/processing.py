@@ -19,9 +19,9 @@ import logging
 from uuid import UUID
 
 from app.core.database import get_pool
+from app.integrations.instagram.webhook_parser import to_inbound_event
 from app.integrations.meta import meta_constants as c
 from app.integrations.meta.errors import MetaApiError
-from app.integrations.instagram.webhook_parser import to_inbound_event
 from app.modules.webhooks import repository as repo
 from app.modules.webhooks.dispatcher import PermanentEventError, dispatch_inbound_event
 
@@ -29,14 +29,13 @@ logger = logging.getLogger(__name__)
 
 
 def _describe(exc: Exception) -> str:
-    # Stored in the DB: class name only, except Meta errors (no secrets or PII by design).
+    # Store only safe error info in DB (never raw PII or secrets).
     return str(exc) if isinstance(exc, MetaApiError) else type(exc).__name__
 
 
 async def _record(event_id: UUID, status: str, error: str | None = None) -> None:
-    db = get_pool()
     await repo.set_outcome(
-        db=db,
+        db=get_pool(),
         status=status,
         event_id=event_id,
         error=error,
@@ -44,7 +43,7 @@ async def _record(event_id: UUID, status: str, error: str | None = None) -> None
 
 
 async def process_event(event_id: UUID) -> str:
-    """Returns "processed", "skipped", "dead" or "noop". Raises to request a retry."""
+    """Returns 'processed', 'skipped', 'dead', or 'noop'. Raises to trigger Celery retry."""
     db = get_pool()
     row = await repo.claim_for_processing(
         db=db,
@@ -84,12 +83,13 @@ async def process_event(event_id: UUID) -> str:
                 },
             )
             return "dead"
+
+      
         await _record(
             event_id=event_id,
             status="failed",
             error=_describe(exc=exc),
         )
-        await _record(event_id, "failed", _describe(exc))
         logger.warning(
             "webhook_event_failed",
             extra={
@@ -106,13 +106,14 @@ async def process_event(event_id: UUID) -> str:
 
 async def _handle(row) -> tuple[str, str | None]:
     db = get_pool()
-    account_status = await repo.find_active_account(
-        db=db,
-        platform=row["platform"],
-        platform_account_id=row["connected_account_id"],
-    )
 
-    if account_status != "active":
+    # FIXED IN PHASE 0: check internal account UUID + org_id directly.
+    is_active = await repo.is_connected_account_active(
+        db=db,
+        org_id=row["org_id"],
+        account_id=row["connected_account_id"],
+    )
+    if not is_active:
         return "skipped", "account_inactive"
 
     payload = json.loads(row["payload"])

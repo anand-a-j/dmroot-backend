@@ -23,15 +23,13 @@ from uuid import UUID
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
-from app.core.database import get_pool
+from app.core.database import get_pool, transaction
 from app.integrations.instagram.webhook_parser import split_instagram_payload
 from app.integrations.meta import meta_constants as c
 from app.integrations.meta.signature import parse_signed_request, verify_signature
 from app.modules.connected_accounts import repository as accounts_repo
 from app.modules.webhooks import repository as repo
 from app.workers.celery_app import celery_app
-
-# TODO: add audit logging here
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +49,7 @@ class InvalidSignedRequest(Exception):
 
 
 def _signing_secrets() -> list[str]:
-    """Every configured app secret. Which one signs Instagram webhooks is still
-    to be confirmed in development, so all are accepted."""
+    """Every configured Meta app secret (Instagram Login + Unified Login)."""
     found: list[str] = []
     for secret in (settings.instagram_app_secret, settings.meta_app_secret):
         if secret is not None and secret.get_secret_value().strip():
@@ -60,10 +57,11 @@ def _signing_secrets() -> list[str]:
     return found
 
 
-# Receive
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# Receive Inbound Instagram Webhook
+# -----------------------------------------------------------------------------
 async def handle_instagram_webhook(raw_body: bytes, signature: str | None) -> int:
-    """Validate and store a webhook. Returns how many NEW events were queued."""
+    """Validate and persist a webhook batch, then enqueue 1 Celery job per new event."""
     candidates = _signing_secrets()
     if not candidates:
         logger.error("webhook_rejected_no_app_secret_configured")
@@ -86,12 +84,13 @@ async def handle_instagram_webhook(raw_body: bytes, signature: str | None) -> in
     unknown_account = 0
     accounts: dict[str, Any] = {}
 
-    async with get_pool().acquire() as conn, conn.transaction():
+    # FIXED IN PHASE 0: use `transaction() as conn` and pass `db=conn` everywhere inside.
+    async with transaction() as conn:
         for event in raw_events:
             account = accounts.get(event.external_account_id, _UNSET)
             if account is _UNSET:
                 account = await repo.find_active_account(
-                    db=get_pool(),
+                    db=conn,
                     platform=event.platform,
                     platform_account_id=event.external_account_id,
                 )
@@ -100,7 +99,7 @@ async def handle_instagram_webhook(raw_body: bytes, signature: str | None) -> in
                 unknown_account += 1
                 continue
             event_id = await repo.insert_event(
-                db=get_pool(),
+                db=conn,
                 platform=event.platform,
                 org_id=account["org_id"],
                 connected_account_id=account["id"],
@@ -111,6 +110,8 @@ async def handle_instagram_webhook(raw_body: bytes, signature: str | None) -> in
             if event_id is not None:
                 new_ids.append(event_id)
 
+    # IMPORTANT: Enqueue ONLY AFTER the DB transaction commits so workers
+    # never try to read uncommitted rows.
     await _enqueue(new_ids)
     logger.info(
         "instagram_webhook_received",
@@ -127,7 +128,6 @@ async def handle_instagram_webhook(raw_body: bytes, signature: str | None) -> in
 async def _enqueue(event_ids: list[UUID]) -> None:
     for event_id in event_ids:
         try:
-            # send_task publishes synchronously; keep it off the event loop.
             await run_in_threadpool(
                 celery_app.send_task,
                 c.TASK_PROCESS_WEBHOOK_EVENT,
@@ -135,14 +135,15 @@ async def _enqueue(event_ids: list[UUID]) -> None:
                 queue=c.WEBHOOK_QUEUE,
             )
         except Exception:
-            # Row stays 'received'; the Beat sweeper will queue it.
+            # Event row remains 'received'; the Beat sweeper will requeue it.
             logger.exception(
                 "webhook_enqueue_failed", extra={"event_id": str(event_id)}
             )
 
 
-# Meta compliance callbacks
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# Meta Compliance Callbacks
+# -----------------------------------------------------------------------------
 def _user_id_from_signed_request(raw_body: bytes) -> str:
     try:
         form = parse_qs(
@@ -151,6 +152,7 @@ def _user_id_from_signed_request(raw_body: bytes) -> str:
         )
     except UnicodeDecodeError:
         raise InvalidSignedRequest() from None
+
     signed = (form.get("signed_request") or [""])[0]
     candidates = _signing_secrets()
     payload = (
@@ -168,58 +170,52 @@ def _user_id_from_signed_request(raw_body: bytes) -> str:
 
 
 async def handle_deauthorize(raw_body: bytes) -> int:
-    """The user removed the app in Instagram/Facebook: disconnect their account(s).
-
-    Returns the number of accounts affected. Zero is not an error (for Unified
-    Login Meta may send an ID that is not our Instagram account ID; confirm in
-    development).
-    """
+    """Disconnect accounts when a user revokes the app inside Instagram/Facebook."""
     user_id = _user_id_from_signed_request(raw_body=raw_body)
 
-    async with get_pool().acquire() as conn, conn.transaction():
+    # FIXED IN PHASE 0: pass `db=conn` and return `len(rows)` (was `len(row)`).
+    async with transaction() as conn:
         rows = await accounts_repo.deauthorize_by_platform_account(
-            db=get_pool(),
+            db=conn,
             platform=c.PLATFORM_INSTAGRAM,
             platform_account_id=user_id,
             scrub_profile=False,
         )
-    for row in rows:
-        if not rows:
-            logger.warning("instagram_deauthorize_no_matching_account")
-    return len(row)
+
+    if not rows:
+        logger.warning("instagram_deauthorize_no_matching_account")
+    return len(rows)
 
 
 async def handle_data_deletion(raw_body: bytes) -> str:
-    """
-    Delete what we hold for this user. Returns the confirmation code.
-
-    Today that is: disconnect, drop the token, blank username and account name,
-    delete stored webhook events. Add future customer-data tables (contacts,
-    conversations, leads) to the transaction below when they exist.
-    """
+    """Disconnect, scrub profile metadata, delete stored webhook PII, and record status."""
     user_id = _user_id_from_signed_request(raw_body=raw_body)
     code = secrets.token_urlsafe(16)
 
-    async with get_pool().acquire() as conn, conn.transaction():
+    # FIXED IN PHASE 0: pass `db=conn` so the inner savepoint works properly.
+    async with transaction() as conn:
         await repo.create_deletion_request(
-            db=get_pool(),
+            db=conn,
             code=code,
             platform=c.PLATFORM_INSTAGRAM,
             external_user_id=user_id,
         )
         try:
+            # Savepoint: if deletion fails, only this inner block rolls back,
+            # allowing us to persist status='failed' on data_deletion_requests.
             async with conn.transaction():
                 accounts = await accounts_repo.deauthorize_by_platform_account(
-                    db=get_pool(),
+                    db=conn,
                     platform=c.PLATFORM_INSTAGRAM,
                     platform_account_id=user_id,
                     scrub_profile=True,
                 )
                 await repo.delete_events_for_accounts(
-                    db=get_pool(), account_ids=[row["id"] for row in accounts]
+                    db=conn,
+                    account_ids=[row["id"] for row in accounts],
                 )
             await repo.finish_deletion_request(
-                db=get_pool(),
+                db=conn,
                 code=code,
                 status="completed",
                 accounts_affected=len(accounts),
@@ -230,20 +226,19 @@ async def handle_data_deletion(raw_body: bytes) -> str:
                 extra={"confirmation_code": code},
             )
             await repo.finish_deletion_request(
-                db=get_pool(),
+                db=conn,
                 code=code,
                 status="failed",
                 error="deletion failed",
             )
-        return code
+    return code
 
 
 async def get_deletion_status(code: str) -> dict[str, Any] | None:
-    async with get_pool().acquire() as conn:
-        row = await repo.get_deletion_request(
-            db=get_pool(),
-            code=code,
-        )
+    row = await repo.get_deletion_request(
+        db=get_pool(),
+        code=code,
+    )
     if row is None:
         return None
     return {

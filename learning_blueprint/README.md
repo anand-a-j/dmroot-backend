@@ -26,11 +26,11 @@
 
 | Phase | Folder | Status | What You Will Build |
 |---|---|---|---|
-| **Phase 0** | `phase_0_prep_fixes/` | Ready for review | Fix pre-existing webhook & Instagram client bugs + wire routers |
-| **Phase 1** | `phase_1_database_migrations/` | Ready for review | Migrations `0020`–`0025` (4 shared tables, composite FKs, partial UQ, seed) |
-| **Phase 2** | `phase_2_templates_and_capabilities/` | Next (on request) | Template registry, capabilities interface, Instagram policy & `GET /templates` |
-| **Phase 3** | `phase_3_automation_crud/` | Pending | Automation CRUD, draft/active/paused lifecycle, `ig.automations_active` limit |
-| **Phase 4** | `phase_4_execution_engine/` | Pending | Shared trigger/condition/action registries, step runner, Celery task, execution history |
+| **Phase 0** | `phase_0_prep_fixes/` | Implemented (2 small fixes to apply) | Fix pre-existing webhook & Instagram client bugs + wire routers |
+| **Phase 1** | `phase_1_database_migrations/` | Implemented (fix `0020` semicolons/typo) | Migrations `0020`–`0025` (4 shared tables, composite FKs, partial UQ, seed) |
+| **Phase 2** | `phase_2_templates_and_capabilities/` | Ready for review | Template registry, capabilities interface, Instagram policy & `GET /templates` |
+| **Phase 3** | `phase_3_automation_crud/` | Ready for review | Automation CRUD, draft/active/paused lifecycle, `ig.automations_active` limit |
+| **Phase 4** | `phase_4_execution_engine/` | Next (on request) | Shared trigger/condition/action registries, step runner, Celery task, execution history |
 | **Phase 5** | `phase_5_instagram_comment_to_dm/` | Pending | IG Comment-to-DM template E2E, media picker API, public + private reply actions |
 | **Phase 6** | `phase_6_story_reply_and_waiting/` | Future | `messaging[]` webhook parsing, `waiting` resumption, Story Reply & 2-step Follow Gate |
 | **Phase 7** | `phase_7_whatsapp_and_telegram/` | Future | Independent WhatsApp & Telegram platform plugins on unchanged core |

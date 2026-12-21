@@ -48,8 +48,11 @@ class InstagramClient:
         self._setup = login_setup
         self._account_id = account_id
 
-    def __repre__(self) -> str:
-        return f"InstagramClient(account_id={self._account_id!r}), setup={self._setup.value!r}"
+def __repr__(self) -> str:
+    return (
+        f"InstagramClient(account_id={self._account_id!r}, "
+        f"setup={self._setup.value!r})"
+    )
 
     @property
     def _base(self) -> str:
@@ -120,7 +123,7 @@ class InstagramClient:
         result = await graph_request(
             "GET",
             f"{c.INSTAGRAM_GRAPH_BASE_URL}/refresh_access_token",
-            params={"grand_type": "ig_refresh_token", "access_token": self._token},
+            params={"grant_type": "ig_refresh_token", "access_token": self._token},
         )
         token = result.data.get("access_token")
         if not token:
