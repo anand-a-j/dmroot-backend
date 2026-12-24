@@ -26,6 +26,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+import asyncpg
+
 from app.core.database import DBExecutor
 from app.core.mappers import record_to_dict
 from app.integrations.meta import meta_constants as c
@@ -54,7 +56,6 @@ _COLUMNS = """
 _TOKEN = "access_token_encrypted"
 
 
-
 async def list_by_org(
     db: DBExecutor,
     *,
@@ -74,15 +75,16 @@ async def list_by_org(
 
     where_sql = " AND ".join(conditions)
     rows = await db.fetch(
-        f'''
+        f"""
         SELECT {_COLUMNS}
         FROM connected_accounts
         WHERE {where_sql}
         ORDER BY created_at DESC
-        ''',
+        """,
         *params,
     )
     return [ConnectedAccountResponse.model_validate(dict(row)) for row in rows]
+
 
 # CORE CONNECTED ACCOUNT OPERATIONS
 async def get_by_id(
@@ -849,6 +851,38 @@ async def deauthorize_by_platform_account(
         platform,
         platform_account_id,
         scrub_profile,
+    )
+
+
+async def get_capability_context(
+    db: DBExecutor,
+    *,
+    org_id: UUID,
+    account_id: UUID,
+) -> asyncpg.Record | None:
+    """
+    Load account connection metadata needed for platform policy & capability
+    checks. Never selects access_token_encrypted.
+    """
+    return await db.fetchrow(
+        """
+        SELECT
+            id,
+            org_id,
+            platform,
+            platform_account_id,
+            status,
+            auth_flow,
+            token_type,
+            token_expires_at,
+            granted_permissions,
+            webhook_subscribed_at
+        FROM connected_accounts
+        WHERE id = $1
+          AND org_id = $2
+        """,
+        account_id,
+        org_id,
     )
 
 

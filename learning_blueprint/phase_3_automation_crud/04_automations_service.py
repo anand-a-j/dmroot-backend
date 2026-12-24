@@ -44,7 +44,7 @@ from app.core.exceptions import (
     NotFoundException,
 )
 from app.modules.automations import policies
-from app.modules.automations import repository as repo
+from app.modules.automations import template_repository as repo
 from app.modules.automations import template_repository as tpl_repo
 from app.modules.automations.capabilities import (
     AccountCapabilityContext,
