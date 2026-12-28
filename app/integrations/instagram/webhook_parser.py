@@ -78,42 +78,49 @@ def to_inbound_event(
     connected_account_id: UUID,
     webhook_event_id: UUID,
 ) -> InboundEvent | None:
-
-    common: dict[str, Any] = {
-        "platform": c.PLATFORM_INSTAGRAM,
-        "event_type": event_type,
-        "org_id": org_id,
-        "connected_account_id": connected_account_id,
-        "webhook_event_id": webhook_event_id,
-        "external_account_id": external_account_id,
-        "external_event_id": external_event_id,
-    }
-
-    if event_type == c.EVENT_TYPE_COMMENT:
+    """Convert one stored `webhook_events` row into a normalized `InboundEvent`."""
+    if event_type in (c.EVENT_TYPE_COMMENT, "instagram.comment.created"):
         value = payload.get("value") or {}
         sender = value.get("from") or {}
         sender_id = _as_str(sender.get("id"))
         if sender_id == external_account_id:
-            return None  # the account's own comment
+            return None  # Ignore the business account's own comment/reply!
+
         media = value.get("media") or {}
         return InboundEvent(
-            **common,
+            platform=c.PLATFORM_INSTAGRAM,
+            event_type="instagram.comment.created",
+            org_id=org_id,
+            connected_account_id=connected_account_id,
+            webhook_event_id=webhook_event_id,
+            external_account_id=external_account_id,
+            external_event_id=external_event_id,
+            external_event_key=f"comment:{external_event_id}",
             sender_id=sender_id,
             sender_username=_as_str(sender.get("username")),
             text=value.get("text"),
             media_id=_as_str(media.get("id")),
+            media_product_type=_as_str(media.get("media_product_type")),
             parent_id=_as_str(value.get("parent_id")),
             occurred_at=_from_epoch(payload.get("time"), millis=False),
         )
 
-    if event_type == c.EVENT_TYPE_MESSAGE:
+    if event_type in (c.EVENT_TYPE_MESSAGE, "instagram.message.received"):
         item = payload.get("item") or {}
         message = item.get("message") or {}
         sender_id = _as_str((item.get("sender") or {}).get("id"))
         if message.get("is_echo") or sender_id == external_account_id:
-            return None  # message sent by the account itself
+            return None  # Ignore outbound echo messages.
+
         return InboundEvent(
-            **common,
+            platform=c.PLATFORM_INSTAGRAM,
+            event_type="instagram.message.received",
+            org_id=org_id,
+            connected_account_id=connected_account_id,
+            webhook_event_id=webhook_event_id,
+            external_account_id=external_account_id,
+            external_event_id=external_event_id,
+            external_event_key=f"message:{external_event_id}",
             sender_id=sender_id,
             text=message.get("text"),
             occurred_at=_from_epoch(item.get("timestamp"), millis=True),
@@ -134,8 +141,6 @@ def _from_epoch(value: Any, *, millis: bool) -> datetime | None:
     if not isinstance(value, (int, float)):
         return None
     try:
-        return datetime.fromtimestamp(
-            value / 1000 if millis else value, tz=UTC
-        )
+        return datetime.fromtimestamp(value / 1000 if millis else value, tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None
