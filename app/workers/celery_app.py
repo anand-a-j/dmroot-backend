@@ -30,6 +30,7 @@ celery_app = Celery(
         "app.modules.webhooks.webhook_tasks",
         "app.modules.connected_accounts.token_task",
         "app.workers.tasks.billing_tasks",
+        "app.workers.tasks.automation_tasks",
     ],
 )
 
@@ -46,7 +47,10 @@ celery_app.conf.update(
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
     task_default_queue="default",
-    task_routes={"webhooks.*": {"queue": c.WEBHOOK_QUEUE}},
+    task_routes={
+        "webhooks.*": {"queue": c.WEBHOOK_QUEUE},
+        "automations.*": {"queue": "automations"},
+    },
     broker_connection_retry_on_startup=True,
     beat_schedule={
         "requeue-stale-webhook-events": {
@@ -84,6 +88,11 @@ celery_app.conf.update(
         "billing-retry-failed-webhooks": {
             "task": "billing.retry_failed_webhooks",
             "schedule": crontab(minute="*/10"),
+        },
+        # automation
+        "automations-sweep-stale-executions": {
+            "task": "automations.sweep_stale_executions",
+            "schedule": 300.0,  # Run every 5 minutes
         },
     },
 )

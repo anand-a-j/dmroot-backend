@@ -34,14 +34,20 @@ from app.core.exceptions import (
     InvalidStateTransitionException,
     NotFoundException,
 )
+from app.modules.automations import execution_repository as exec_repo
 from app.modules.automations import policies
-from app.modules.automations import template_repository as repo
+from app.modules.automations import repository as repo
 from app.modules.automations import template_repository as tpl_repo
 from app.modules.automations.capabilities import (
     AccountCapabilityContext,
     platform_policy_registry,
 )
-from app.modules.automations.enums import AutomationStatus
+from app.modules.automations.enums import AutomationStatus, ExecutionStatus
+from app.modules.automations.execution_schemas import (
+    AutomationAnalyticsResponse,
+    ExecutionDetailResponse,
+    ExecutionListResponse,
+)
 from app.modules.automations.schemas import (
     AutomationCreateRequest,
     AutomationListResponse,
@@ -52,7 +58,6 @@ from app.modules.automations.templates.registry import template_registry
 from app.modules.connected_accounts import repository as accounts_repo
 from app.modules.entitlements.service import entitlement_service
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -61,60 +66,64 @@ async def create_automation(
     org_id: UUID,
     created_by_user_id: UUID,
     payload: AutomationCreateRequest,
-)-> AutomationResponse:
+) -> AutomationResponse:
     """Create a validated draft automation attached to one connected account."""
     async with transaction() as conn:
-         # 1. Verify connected account belongs to THIS organization (tenant isolation).
-         acc_row = await accounts_repo.get_capability_context(
+        # 1. Verify connected account belongs to THIS organization (tenant isolation).
+        acc_row = await accounts_repo.get_capability_context(
             db=conn,
             org_id=org_id,
             account_id=payload.connected_account_id,
-         )
-         if acc_row is None:
+        )
+        if acc_row is None:
             raise NotFoundException("Connected account not found")
 
-         account = AccountCapabilityContext.from_record(acc_row)
-         if account.status == PlatformAccountStatus.DISCONNECTED.value:
+        account = AccountCapabilityContext.from_record(acc_row)
+        if account.status == PlatformAccountStatus.DISCONNECTED.value:
             raise BadRequestException(
                 "Cannot create an automation for a disconnected account",
             )
-        
-         # 2. Verify template exists in PostgreSQL, is enabled, and matches account platform.
-         db_template = await tpl_repo.get_template_by_platform_and_slug(
-             db=conn,
-             platform=account.platform,
-             slug=payload.template_slug,
-         )
-         if db_template is None:
-             raise NotFoundException(
-                 f"Automation template '{account.platform}/{payload.template_slug}' not found"
-             )
-         if not db_template["is_enabled"]:
+
+        # 2. Verify template exists in PostgreSQL, is enabled, and matches account platform.
+        db_template = await tpl_repo.get_template_by_platform_and_slug(
+            db=conn,
+            platform=account.platform,
+            slug=payload.template_slug,
+        )
+        if db_template is None:
+            raise NotFoundException(
+                f"Automation template '{account.platform}/{payload.template_slug}' not found"
+            )
+        if not db_template["is_enabled"]:
             raise BadRequestException(
                 f"Template '{account.platform}/{payload.template_slug} is currently disabled"
             )
 
-         # 3. Validate config strictly using the registered Python template class.
-         template = template_registry.get(
+        # 3. Validate config strictly using the registered Python template class.
+        template = template_registry.get(
             platform=account.platform,
             slug=payload.template_slug,
-         )
-         validated_config = template.validate_config(raw_config=payload.config,)
+        )
+        validated_config = template.validate_config(
+            raw_config=payload.config,
+        )
 
-         # 4. Verify requested capabilities are not platform-unsupported (never silently skip!).
-         required_caps = template.required_capabilities_for_config(config=validated_config)
-         policy = platform_policy_registry.get(platform=account.platform)
-         cap_catalog = policy.list_capabilities()
-         for cap_code in required_caps:
-            spec = cap_catalog.get(default=cap_code)
+        # 4. Verify requested capabilities are not platform-unsupported (never silently skip!).
+        required_caps = template.required_capabilities_for_config(
+            config=validated_config
+        )
+        policy = platform_policy_registry.get(platform=account.platform)
+        cap_catalog = policy.list_capabilities()
+        for cap_code in required_caps:
+            spec = cap_catalog.get(cap_code)
             if spec is not None and spec.status.value == "unsupported":
                 raise BadRequestException(
                     message=spec.restriction_note
                     or f"Capability '{cap_code}' is unsupported on {account.platform}",
                     details={"unsupported_capability": cap_code},
                 )
-        
-         automation = await repo.insert_automation(
+
+        automation = await repo.insert_automation(
             conn,
             org_id=org_id,
             connected_account_id=account.account_id,
@@ -433,4 +442,77 @@ async def delete_automation(
     )
 
 
-         
+# Executor
+async def list_automation_executions(
+    *,
+    org_id: UUID,
+    automation_id: UUID,
+    status: ExecutionStatus | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> ExecutionListResponse:
+    db = get_pool()
+    # Verify automation exists and belongs to `org_id` first (tenant isolation).
+    if await repo.get_by_id(db, org_id=org_id, automation_id=automation_id) is None:
+        raise NotFoundException("Automation not found")
+
+    items, total = await exec_repo.list_executions_by_automation(
+        db,
+        org_id=org_id,
+        automation_id=automation_id,
+        status=status.value if status is not None else None,
+        limit=limit,
+        offset=offset,
+    )
+    return ExecutionListResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+async def get_automation_execution_detail(
+    *,
+    org_id: UUID,
+    automation_id: UUID,
+    execution_id: UUID,
+) -> ExecutionDetailResponse:
+    db = get_pool()
+    if await repo.get_by_id(db, org_id=org_id, automation_id=automation_id) is None:
+        raise NotFoundException("Automation not found")
+
+    summary = await exec_repo.get_execution_by_id(
+        db,
+        org_id=org_id,
+        automation_id=automation_id,
+        execution_id=execution_id,
+    )
+    if summary is None:
+        raise NotFoundException("Automation execution not found")
+
+    steps = await exec_repo.list_steps_for_execution(
+        db,
+        org_id=org_id,
+        execution_id=execution_id,
+    )
+    return ExecutionDetailResponse(
+        **summary.model_dump(),
+        steps=steps,
+    )
+
+
+async def get_automation_analytics(
+    *,
+    org_id: UUID,
+    automation_id: UUID,
+) -> AutomationAnalyticsResponse:
+    db = get_pool()
+    if await repo.get_by_id(db, org_id=org_id, automation_id=automation_id) is None:
+        raise NotFoundException("Automation not found")
+
+    return await exec_repo.get_analytics_by_automation(
+        db,
+        org_id=org_id,
+        automation_id=automation_id,
+    )

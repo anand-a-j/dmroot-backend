@@ -27,7 +27,7 @@ from app.core.constants import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from app.core.responses import success_response
 from app.modules.auth.dependencies import AdminUserDep, OrgUserDep
 from app.modules.automations import service, template_service
-from app.modules.automations.enums import AutomationStatus
+from app.modules.automations.enums import AutomationStatus, ExecutionStatus
 from app.modules.automations.schemas import (
     AutomationCreateRequest,
     AutomationUpdateRequest,
@@ -69,8 +69,8 @@ async def list_automations(
     connected_account_id: UUID | None = Query(default=None),
     status: AutomationStatus | None = Query(default=None),
     limit: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
-    offset: int = Query(default=0, ge=0)
-)-> dict:
+    offset: int = Query(default=0, ge=0),
+) -> dict:
     assert current_user.org_id is not None
     result = await service.list_automations(
         org_id=current_user.org_id,
@@ -82,7 +82,7 @@ async def list_automations(
     )
     return success_response(
         data=result.model_dump(mode="json"),
-        message="Automations retrieved successfully",  
+        message="Automations retrieved successfully",
     )
 
 
@@ -90,7 +90,7 @@ async def list_automations(
 async def create_automation(
     payload: AutomationCreateRequest,
     current_user: AdminUserDep,
-)-> dict:
+) -> dict:
     assert current_user.org_id is not None
     result = await service.create_automation(
         org_id=current_user.org_id,
@@ -107,7 +107,7 @@ async def create_automation(
 async def get_automation(
     automation_id: UUID,
     current_user: OrgUserDep,
-)-> dict:
+) -> dict:
     assert current_user.org_id is not None
     result = await service.get_automation(
         org_id=current_user.org_id,
@@ -185,4 +185,58 @@ async def delete_automation(
     )
 
 
+# Executor
+@router.get("/{automation_id}/executions")
+async def list_executions(
+    automation_id: UUID,
+    current_user: OrgUserDep,
+    status: ExecutionStatus | None = Query(default=None),
+    limit: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    assert current_user.org_id is not None
+    result = await service.list_automation_executions(
+        org_id=current_user.org_id,
+        automation_id=automation_id,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+    return success_response(
+        data=result.model_dump(mode="json"),
+        message="Automation executions retrieved successfully",
+    )
 
+
+@router.get("/{automation_id}/executions/{execution_id}")
+async def get_execution_detail(
+    automation_id: UUID,
+    execution_id: UUID,
+    current_user: OrgUserDep,
+) -> dict:
+    assert current_user.org_id is not None
+    result = await service.get_automation_execution_detail(
+        org_id=current_user.org_id,
+        automation_id=automation_id,
+        execution_id=execution_id,
+    )
+    return success_response(
+        data=result.model_dump(mode="json"),
+        message="Automation execution detail retrieved successfully",
+    )
+
+
+@router.get("/{automation_id}/analytics")
+async def get_analytics(
+    automation_id: UUID,
+    current_user: OrgUserDep,
+) -> dict:
+    assert current_user.org_id is not None
+    result = await service.get_automation_analytics(
+        org_id=current_user.org_id,
+        automation_id=automation_id,
+    )
+    return success_response(
+        data=result.model_dump(mode="json"),
+        message="Automation analytics retrieved successfully",
+    )
