@@ -24,15 +24,7 @@ async def request_logging_middleware(
             (time.perf_counter() - start_time) * 1000,2,
 
         )
-
-        response.headers["X-Request-ID"] = request_id
-
-        logger.info(
-            "HTTP request completed",
-            extra={"request_id" : request_id},
-            # Keep access metadata out of sensitive request contents.
-        )
-
+        
         logger.info(
              "%s %s %s %.2fms",
             request.method,

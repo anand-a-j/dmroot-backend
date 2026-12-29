@@ -20,7 +20,6 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import timedelta
 from uuid import UUID
 
 from app.core.config import settings

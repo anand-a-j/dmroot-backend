@@ -130,7 +130,7 @@ class AutomationExecutor:
             db=db,
             org_id=event.org_id,
             connected_account_id=event.connected_account_id,
-            triggger_type=trigger.trigger_type,
+            trigger_type=trigger.trigger_type,
         )
         if not candidates:
             return []
@@ -158,7 +158,7 @@ class AutomationExecutor:
         created_execution_ids: list[UUID] = []
         # verify here event.external_event_id or somethign else
         event_key = (
-            event.external_event_id or f"{event.event_type}:{event.external_event_id}"
+            event.external_event_key or f"{event.event_type}:{event.external_event_id}"
         )
 
         for automation in ranked:
@@ -373,6 +373,32 @@ class AutomationExecutor:
                     last_error_message = existing_step["error_message"]
                     continue
                 if prev_status is StepStatus.SKIPPED:
+                    continue
+                if (
+                    prev_status is StepStatus.RUNNING
+                    and step.step_type is StepType.ACTION
+                ):
+                    # Previous worker crashed AFTER starting this external API call
+                    # and BEFORE recording the result. Delivery outcome is uncertain,
+                    # so NEVER blindly re-send a duplicate comment reply or DM!
+                    await exec_repo.finish_step(
+                        db,
+                        step_row_id=existing_step["id"],
+                        status=StepStatus.NEEDS_ATTENTION.value,
+                        error_code="WORKER_CRASHED_MID_STEP",
+                        error_message=(
+                            "Worker stopped unexpectedly while this external action "
+                            "was in flight; delivery outcome must be verified before retry."
+                        ),
+                        completed_at=datetime.now(UTC),
+                    )
+                    had_needs_attention = True
+                    last_error_code = "WORKER_CRASHED_MID_STEP"
+                    last_error_message = (
+                        "Worker stopped mid-action; delivery outcome uncertain"
+                    )
+                    if not step.continue_on_error:
+                        break
                     continue
 
             step_idem_key = f"exec:{execution_id}:step:{step.step_id}"

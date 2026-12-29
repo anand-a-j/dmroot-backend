@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from uuid import UUID
 
 from app.integrations.events import InboundEvent
 
 logger = logging.getLogger(__name__)
 
-EventHandler = Callable[[InboundEvent], Awaitable[None]]
+EventHandler = Callable[[InboundEvent], Awaitable[list[UUID]]]
+
 _handlers: list[EventHandler] = []
 
 

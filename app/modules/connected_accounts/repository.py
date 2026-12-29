@@ -33,6 +33,25 @@ from app.core.mappers import record_to_dict
 from app.integrations.meta import meta_constants as c
 from app.modules.connected_accounts.schema import ConnectedAccountResponse
 
+
+def _row_to_account_response_reference(row: asyncpg.Record) -> dict[str, Any]:
+    """
+
+    WHY BETTER THAN `dict(row)` AND BETTER THAN `record_to_dict(row)`?
+      - `dict(row)` leaves JSONB `metadata` as a JSON string `'{}'` -> Pydantic CRASH!
+      - `record_to_dict(row)` runs `json.loads()` on EVERY string column (risking
+        corrupting numeric usernames like `"12345"` into `int`).
+      - Parsing ONLY `metadata` explicitly is 100% safe and bug-free!
+    """
+    data = dict(row)
+    raw_meta = data.get("metadata")
+    if isinstance(raw_meta, str):
+        data["metadata"] = json.loads(raw_meta)
+    elif raw_meta is None:
+        data["metadata"] = {}
+    return data
+
+
 # Columns safe for normal account responses.
 # Never add access_token_encrypted to this constant.
 _COLUMNS = """
@@ -83,7 +102,10 @@ async def list_by_org(
         """,
         *params,
     )
-    return [ConnectedAccountResponse.model_validate(dict(row)) for row in rows]
+    return [
+            ConnectedAccountResponse.model_validate(_row_to_account_response_reference(row))
+            for row in rows
+        ]
 
 
 # CORE CONNECTED ACCOUNT OPERATIONS
@@ -353,21 +375,19 @@ async def reactivate_connected_account(
     row = await db.fetchrow(
         f"""
         UPDATE connected_accounts
-        SET connected_by_user_id = $3,
-            account_name = $4,
-            username = $5,
-            {_TOKEN} = $6,
-            token_expires_at = $7,
-            auth_flow = $8,
-            token_type = $9,
-            external_business_id = $10,
-            granted_permissions = $11,
-            token_issued_at = $12,
-            status = 'active',
-            disconnected_at = NULL,
+        SET
+            {_TOKEN} = $3,
+            token_expires_at = $4,
+            auth_flow = $5,
+            token_type = $6,
+            external_business_id = $7,
+            granted_permissions = $8,
+            token_issued_at = $9,
+            webhook_subscribed_at = NOW(),
             updated_at = NOW()
-        WHERE id = $1
-          AND org_id = $2
+        WHERE
+            id = $1
+            AND org_id = $2
         RETURNING {_COLUMNS}
         """,
         account_id,
@@ -435,96 +455,6 @@ async def set_auth_details(
     )
 
     return result != "UPDATE 0"
-
-
-# async def insert(
-#     db: DBExecutor,
-#     *,
-#     account_id: UUID,
-#     org_id: UUID,
-#     connected_by_user_id: UUID | None,
-#     platform: str,
-#     platform_account_id: str,
-#     account_name: str | None,
-#     username: str | None,
-#     access_token_encrypted: str,
-#     token_expires_at: datetime | None,
-#     metadata: dict[str, Any],
-#     auth_flow: str,
-#     token_type: str,
-#     business_id: str | None,
-#     permissions: list[str],
-#     issued_at: datetime,
-# ) -> ConnectedAccountResponse | None:
-#     """
-#     PURPOSE:
-#         Create a connected platform account with its authentication details.
-
-#     USED FOR:
-#         Connecting Instagram accounts after successful OAuth authentication.
-
-#     HANDLES:
-#         - Account ownership and platform information.
-#         - Encrypted access token and expiration.
-#         - Meta authentication flow and token type.
-#         - External business ID.
-#         - Granted permissions.
-#         - Token issuance timestamp.
-#         - Webhook subscription timestamp.
-#         - Additional platform metadata.
-
-#     SECURITY:
-#         Stores encrypted token ciphertext only.
-#         Never returns access_token_encrypted.
-#     """
-#     row = await db.fetchrow(
-#         f"""
-#         INSERT INTO connected_accounts (
-#             id,
-#             org_id,
-#             connected_by_user_id,
-#             platform,
-#             platform_account_id,
-#             account_name,
-#             username,
-#             {_TOKEN},
-#             token_expires_at,
-#             status,
-#             metadata,
-#             auth_flow,
-#             token_type,
-#             external_business_id,
-#             granted_permissions,
-#             token_issued_at,
-#             webhook_subscribed_at
-#         )
-#         VALUES (
-#             $1, $2, $3, $4, $5, $6, $7, $8, $9,
-#             'active', $10::jsonb, $11, $12, $13, $14, $15, NOW()
-#         )
-#         RETURNING {_COLUMNS}
-#         """,
-#         account_id,
-#         org_id,
-#         connected_by_user_id,
-#         platform,
-#         platform_account_id,
-#         account_name,
-#         username,
-#         access_token_encrypted,
-#         token_expires_at,
-#         json.dumps(metadata),
-#         auth_flow,
-#         token_type,
-#         business_id,
-#         permissions,
-#         issued_at,
-#     )
-
-#     if row is None:
-#         return None
-
-#     return ConnectedAccountResponse.model_validate(record_to_dict(row))
 
 
 async def force_disconnected(
@@ -884,236 +814,3 @@ async def get_capability_context(
         account_id,
         org_id,
     )
-
-
-# TODO: Remove code later
-# """
-# Raw SQL for connected_accounts.
-
-# Rules:
-# - Every query filters by org_id (tenant isolation).
-# - All queries use _COLUMNS, which never includes access_token_encrypted.
-#   The only function that returns the token ciphertext is get_encrypted_token().
-# - Functions take a connection; the service owns transactions.
-# - f-strings only inject the constant _COLUMNS. All values are $n parameters.
-# """
-
-# import json
-# from datetime import datetime
-# from typing import Any
-# from uuid import UUID
-
-# from app.core.database import DBExecutor
-# from app.core.mappers import record_to_dict
-# from app.modules.connected_accounts.schema import ConnectedAccountResponse
-
-# _COLUMNS = """
-#     id, org_id, connected_by_user_id, platform, platform_account_id,
-#     account_name, username, token_expires_at, status, disconnected_at,
-#     metadata, created_at, updated_at
-# """
-
-
-# async def get_by_id(
-#     db: DBExecutor,
-#     org_id: UUID,
-#     account_id: UUID,
-# ) -> ConnectedAccountResponse | None:
-#     row = await db.fetchrow(
-#         f"""
-#         SELECT {_COLUMNS}
-#         FROM connected_accounts
-#         WHERE id = $1 AND org_id = $2
-#         """,
-#         account_id,
-#         org_id,
-#     )
-
-#     if row is None:
-#         return None
-
-#     return ConnectedAccountResponse.model_validate(record_to_dict(row))
-
-
-# async def lock_by_id(
-#     db: DBExecutor,
-#     org_id: UUID,
-#     account_id: UUID,
-# ) -> ConnectedAccountResponse | None:
-#     """Fetch and lock the account row inside a transaction."""
-
-#     row = await db.fetchrow(
-#         f"""
-#         SELECT {_COLUMNS}
-#         FROM connected_accounts
-#         WHERE id = $1 AND org_id = $2
-#         FOR UPDATE
-#         """,
-#         account_id,
-#         org_id,
-#     )
-
-#     if row is None:
-#         return None
-
-#     return ConnectedAccountResponse.model_validate(record_to_dict(row))
-
-
-# async def lock_for_connect(
-#     db: DBExecutor,
-#     organization_id: UUID,
-#     platform: str,
-#     platform_account_id: str,
-# ) -> ConnectedAccountResponse | None:
-#     """This organization's existing row (any status) for an external account, locked."""
-#     row = await db.fetchrow(
-#         f"""
-#         SELECT {_COLUMNS}
-#         FROM connected_accounts
-#         WHERE organization_id = $1
-#           AND platform = $2
-#           AND platform_account_id = $3
-#         ORDER BY created_at
-#         LIMIT 1
-#         FOR UPDATE
-#         """,
-#         organization_id,
-#         platform,
-#         platform_account_id,
-#     )
-#     return ConnectedAccountResponse.model_validate(record_to_dict(row))
-
-
-# async def find_live_owner_org_id(
-#     db: DBExecutor,
-#     platform: str,
-#     platform_account_id: str,
-# ) -> UUID | None:
-#     """Organization that currently holds this external account (active or expired).
-
-#     Deliberately cross-tenant: used only to detect a conflict, returns the ID only.
-#     """
-#     return await db.fetchval(
-#         """
-#         SELECT organization_id
-#         FROM connected_accounts
-#         WHERE platform = $1
-#           AND platform_account_id = $2
-#           AND status <> 'disconnected'
-#         """,
-#         platform,
-#         platform_account_id,
-#     )
-
-
-# async def insert(
-#     db: DBExecutor,
-#     *,
-#     account_id: UUID,
-#     organization_id: UUID,
-#     connected_by_user_id: UUID | None,
-#     platform: str,
-#     platform_account_id: str,
-#     account_name: str | None,
-#     username: str | None,
-#     access_token_encrypted: str,
-#     token_expires_at: datetime | None,
-#     metadata: dict[str, Any],
-# ) -> ConnectedAccountResponse | None:
-#     row = await db.fetchrow(
-#         f"""
-#         INSERT INTO connected_accounts (
-#             id, organization_id, connected_by_user_id, platform,
-#             platform_account_id, account_name, username,
-#             access_token_encrypted, token_expires_at, status, metadata
-#         )
-#         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10::text::jsonb)
-#         RETURNING {_COLUMNS}
-#         """,
-#         account_id,
-#         organization_id,
-#         connected_by_user_id,
-#         platform,
-#         platform_account_id,
-#         account_name,
-#         username,
-#         access_token_encrypted,
-#         token_expires_at,
-#         json.dumps(metadata),
-#     )
-#     if row is None:
-#         return None
-
-#     return ConnectedAccountResponse.model_validate(record_to_dict(row))
-
-
-# async def mark_expired(
-#     db: DBExecutor,
-#     org_id: UUID,
-#     account_id: UUID,
-# ) -> ConnectedAccountResponse | None:
-#     """active -> expired. Returns None if the row is not currently active."""
-#     row = await db.fetchrow(
-#         f"""
-#         UPDATE connected_accounts
-#         SET status = 'expired'
-#         WHERE id = $1 AND org_id = $2 AND status = 'active'
-#         RETURNING {_COLUMNS},
-#         """,
-#         account_id,
-#         org_id,
-#     )
-#     if row is None:
-#         return None
-
-#     return ConnectedAccountResponse.model_validate(record_to_dict(row))
-
-
-# async def mark_disconnected(
-#     db: DBExecutor,
-#     org_id: UUID,
-#     account_id: UUID,
-# ) -> ConnectedAccountResponse | None:
-#     """Disconnect account and return the updated account."""
-
-#     row = await db.fetchrow(
-#         f"""
-#         UPDATE connected_accounts
-#         SET status = 'disconnected',
-#             access_token_encrypted = NULL,
-#             token_expires_at = NULL,
-#             disconnected_at = NOW()
-#         WHERE id = $1
-#           AND org_id = $2
-#           AND status <> 'disconnected'
-#         RETURNING {_COLUMNS}
-#         """,
-#         account_id,
-#         org_id,
-#     )
-
-#     if row is None:
-#         return None
-
-#     return ConnectedAccountResponse.model_validate(record_to_dict(row))
-
-
-# async def get_encrypted_token(
-#     db: DBExecutor,
-#     org_id: UUID,
-#     account_id: UUID,
-# ) -> str | None:
-#     """INTERNAL. The only function that reads the token ciphertext.
-
-#     Active accounts only. Callers must decrypt briefly in memory and never
-#     log, cache, enqueue or return the result.
-#     """
-#     return await db.fetchval(
-#         """
-#         SELECT access_token_encrypted
-#         FROM connected_accounts
-#         WHERE id = $1 AND org_id = $2 AND status = 'active'
-#         """,
-#         account_id,
-#         org_id,
-#     )

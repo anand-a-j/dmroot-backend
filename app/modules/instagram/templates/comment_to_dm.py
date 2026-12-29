@@ -286,10 +286,10 @@ class InstagramCommentToDmTemplate(BaseAutomationTemplate):
         icon="message-circle",
         version=1,
         schema_version=1,
-        trigger_type="instagram.content.created",
+        trigger_type="instagram.comment.created",
         supported_conditions=(
             "media_scope",
-            "comment_reply_filter",
+            "exclude_comment_replies",
             "keyword_match",
         ),
         supported_actions=(

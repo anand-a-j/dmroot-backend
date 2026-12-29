@@ -82,30 +82,6 @@ class EligibilityReason:
 
 
 @dataclass(frozen=True, slots=True)
-class EiligibilityCheckResult:
-    """Authoritative yes/no decision from a platform policy evaluator."""
-
-    is_eligiable: bool
-    reasons: tuple[EligibilityReason, ...] = ()
-    missing_permissions: tuple[str, ...] = ()
-    unsupported_capabilities: tuple[str, ...] = ()
-
-    def to_error_details(self) -> dict[str, Any]:
-        return {
-            "reasons": [
-                {
-                    "code": r.code,
-                    "message": r.message,
-                    "capability": r.capability,
-                }
-                for r in self.reasons
-            ],
-            "missing_permissions": list(self.missing_permissions),
-            "unsupported_capabilities": list(self.unsupported_capabilities),
-        }
-
-
-@dataclass(frozen=True, slots=True)
 class EligibilityCheckResult:
     """Authoritative yes/no decision from a platform policy evaluator."""
 

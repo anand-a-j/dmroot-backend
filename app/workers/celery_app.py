@@ -3,10 +3,10 @@ Celery application (workers and Beat).
 
 Run (from the project root):
 
-    celery -A app.workers.celery_app worker -Q webhooks,default -l info
+    celery -A app.workers.celery_app worker -Q webhooks,automations,default -l info
     celery -A app.workers.celery_app beat -l info        # exactly ONE instance
 
-On Windows (no prefork) add:  -P solo
+remember: on Windows local dev, always add `-P solo`!)
 Run workers and Beat as separate containers, not inside the API process.
 
 Webhook work has its own queue so a webhook backlog can never starve other

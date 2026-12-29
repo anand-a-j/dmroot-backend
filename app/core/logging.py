@@ -61,9 +61,13 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(log_data)
 
 
-def setup_logging(environment: str = "development"):
+def setup_logging_reference(environment: str = "development", log_level: str = "INFO") -> None:
+    from app.core.logging import JSONFormatter, RedactingFilter
 
     handler = logging.StreamHandler(sys.stdout)
+  
+    # are scrubbed from every log line and traceback!
+    handler.addFilter(RedactingFilter())
 
     if environment == "production":
         handler.setFormatter(JSONFormatter())
@@ -76,13 +80,13 @@ def setup_logging(environment: str = "development"):
         )
 
     root_logger = logging.getLogger()
-
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
 
-    root_logger.setLevel(logging.INFO if environment == "production" else logging.DEBUG)
+    resolved_level = getattr(logging, log_level.upper(), logging.INFO)
+    root_logger.setLevel(resolved_level)
 
-    # Reduce unnecessary third-party logs.
+    # Keep noisy third-party libraries quiet (and never let httpx log URL query tokens).
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)
     logging.getLogger("asyncpg").setLevel(logging.WARNING)
     logging.getLogger("redis").setLevel(logging.WARNING)

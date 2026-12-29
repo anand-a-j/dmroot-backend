@@ -332,7 +332,7 @@ async def list_active_for_account_and_trigger(
     *,
     org_id: UUID,
     connected_account_id: UUID,
-    triggger_type: str,
+    trigger_type: str,
 ) -> list[AutomationResponse]:
     """
     Hot dispatch query (uses partial index `idx_automations_active_dispatch`).
@@ -351,6 +351,6 @@ async def list_active_for_account_and_trigger(
         """,
         org_id,
         connected_account_id,
-        triggger_type,
+        trigger_type,
     )
     return [_row_to_response(row) for row in rows]

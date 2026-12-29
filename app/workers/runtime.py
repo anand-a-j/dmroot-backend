@@ -15,12 +15,14 @@ and app/core/redis.py. Change only the four marked lines.
 
 from __future__ import annotations
 
+from app.modules.instagram.bootstrap import register_instagram_plugin
+from app.core.config import settings
 import asyncio
 import logging
 from collections.abc import Awaitable
 from typing import TypeVar
 
-from celery.signals import worker_process_shutdown, worker_shutdown
+from celery.signals import worker_process_shutdown, worker_shutdown, setup_logging
 
 from app.core import database as core_database
 from app.core import redis as core_redis
@@ -33,9 +35,13 @@ _loop: asyncio.AbstractEventLoop | None = None
 
 
 async def _startup() -> None:
-    await core_database.init_pool()  # ADAPT: creates the asyncpg pool behind
+    setup_logging(settings.app_env, settings.log_level)
+    await core_database.init_pool()
     core_database.get_pool()
-    core_redis.get_redis()  # ADAPT: creates the client behind get_redis()
+    core_redis.get_redis()
+    # CRITICAL: Registers triggers, actions, templates, AND connects
+    # AutomationExecutor.handle_inbound_event to webhooks/dispatcher.py!
+    register_instagram_plugin()
 
 
 async def _shutdown() -> None:

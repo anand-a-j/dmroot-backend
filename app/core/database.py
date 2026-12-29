@@ -58,6 +58,5 @@ def get_pool() -> asyncpg.Pool:
 @asynccontextmanager
 async def transaction() -> AsyncGenerator[asyncpg.Connection, None]:
     """Run several queries in ONE transaction (commit on success, rollback on error)."""
-# 799: Need to verify conn.transaction()
     async with get_pool().acquire() as conn, conn.transaction():
         yield cast(asyncpg.Connection, conn)

@@ -142,7 +142,11 @@ class PublicCommentReplyAction(ActionHandler):
                 error_code="EMPTY_REPLY_CONFIG",
                 error_message="No public reply variants configured",
             )
-        chosen = random.choice(replies) if ctx.step_config.get("randomize", True) else replies[0]
+        chosen = (
+            random.choice(replies)
+            if ctx.step_config.get("randomize", True)
+            else replies[0]
+        )
         rendered = render_safe_instagram_text(
             chosen,
             commenter_username=event.sender_username,
@@ -213,7 +217,10 @@ class PublicCommentReplyAction(ActionHandler):
         except (MetaTransportError, MetaTransientError) as exc:
             logger.warning(
                 "ig_public_reply_uncertain_outcome",
-                extra={"execution_id": str(ctx.execution_id), "error": type(exc).__name__},
+                extra={
+                    "execution_id": str(ctx.execution_id),
+                    "error": type(exc).__name__,
+                },
             )
             return ActionResult(
                 status=ActionOutcomeStatus.NEEDS_ATTENTION,

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from urllib.parse import urlencode
 
@@ -49,7 +49,7 @@ class ConnectionGrant:
     username: str | None
     account_name: str | None
     business_id: str | None
-    grandted_permissions: tuple[str, ...]
+    granted_permissions: tuple[str, ...]
 
 
 class MetaLoginStrategy(Protocol): 
@@ -95,7 +95,7 @@ class InstagramLoginStrategy:
     def build_authorize_url(self, *, state: str) -> str:
         params = {
             "client_id": settings.instagram_app_id,
-            "redirect_url": settings.meta_oauth_redirect_uri,
+            "redirect_uri": settings.meta_oauth_redirect_uri,
             "response_type": "code",
             "scope": ",".join(c.INSTAGRAM_LOGIN_SCOPES),
             "state": state,
@@ -129,8 +129,8 @@ class InstagramLoginStrategy:
         if not short_token:
             raise MetaOAuthError("Meta returned no access token")
 
-        grandted = _split_permissions(entry.get("premissions"))
-        _require_permissions(grandted, c.INSTAGRAM_LOGIN_SCOPES)
+        granted = _split_permissions(entry.get("permissions"))
+        _require_permissions(granted, c.INSTAGRAM_LOGIN_SCOPES)
 
         # 2. Short-lived -> long-lived token (60 days). Must happen
         long_lived = await graph_request(
@@ -175,7 +175,7 @@ class InstagramLoginStrategy:
                 username=profile.data.get("username"),
                 account_name=profile.data.get("name"),
                 business_id=None,
-                grandted_permissions=tuple(grandted),
+                granted_permissions=tuple(granted),
             )
         ]
 
@@ -251,14 +251,13 @@ class UnifiedLoginStrategy:
             raw_expiry = debug.get("expires_at")
             if isinstance(raw_expiry, (int, float)) and raw_expiry > 0:
                 expires_at = datetime.fromtimestamp(raw_expiry, tz=UTC)
-
-                # Which Instagram accounts did the user attach? Possibly several.
-                accounts = await graph_request(
-                    "GET",
-                    f"{base}/me/assigned_instagram_accounts",
-                    params={"fields": "id,username,name"},
-                    access_token=token,
-                )
+        # Which Instagram accounts did the user attach? Possibly several.
+        accounts = await graph_request(
+            "GET",
+            f"{base}/me/assigned_instagram_accounts",
+            params={"fields": "id,username,name"},
+            access_token=token,
+        )
         items = accounts.data.get("data")
         if not isinstance(items, list) or not items:
             raise MetaNoAccountsError("No Instagram account is attached to this login")
@@ -275,7 +274,7 @@ class UnifiedLoginStrategy:
                 username=item.get("username"),
                 account_name=item.get("name"),
                 business_id=str(business_id) if business_id else None,
-                grandted_permissions=tuple(scopes),
+                granted_permissions=tuple(scopes),
             )
             for item in items
             if isinstance(item, dict) and item.get("id")

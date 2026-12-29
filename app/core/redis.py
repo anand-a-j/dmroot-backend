@@ -1,8 +1,6 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 from redis.asyncio import Redis
 
 from app.core.config import settings
