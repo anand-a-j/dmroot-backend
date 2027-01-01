@@ -72,6 +72,10 @@ class MetaPermissionError(MetaApiError):
     """Missing or revoked permission. Not retryable."""
 
 
+class MetaUserConsentRequiredError(MetaApiError):
+    """User has not granted messaging profile consent yet (Graph error code 230)."""
+
+
 class MetaWindowClosedError(MetaApiError):
     """Outside the messaging window (code 10 / subcode 2534022)."""
 
@@ -168,11 +172,17 @@ def build_error(
         )
         return MetaRateLimitError(message, **kw)
 
-    if code == c.ERROR_CODE_PERMISSION and subcode == c.SUBCODE_OUTSIDE_WINDOW:
+    if (
+        code == c.ERROR_CODE_PERMISSION
+        and subcode in c.SUBCODE_OUTSIDE_WINDOW_CODES
+    ):
         return MetaWindowClosedError(message, **kw)
 
     if code == c.ERROR_CODE_OWNER_DISABLED and subcode == c.SUBCODE_OWNER_DISABLED_DMS:
         return MetaOwnerDisabledError(message, **kw)
+
+    if code == c.ERROR_CODE_USER_CONSENT_REQUIRED:
+        return MetaUserConsentRequiredError(message, **kw)
 
     low, high = c.PERMISSION_ERROR_RANGE
     if code == c.ERROR_CODE_PERMISSION or (code is not None and low <= code <= high):

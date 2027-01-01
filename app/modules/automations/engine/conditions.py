@@ -17,12 +17,19 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
+from email_validator import EmailNotValidError, validate_email
+
+from app.core.database import get_pool
+from app.integrations.events import InboundEvent
 from app.modules.automations.engine.triggers import TriggerContext
 from app.modules.automations.enums import KeywordMatchMode
 
@@ -122,6 +129,7 @@ class ConditionOutcome:
     matched: bool
     reason: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    state_updates: dict[str, Any] = field(default_factory=dict)
 
 
 class ConditionHandler(ABC):
@@ -134,6 +142,20 @@ class ConditionHandler(ABC):
         config: dict[str, Any],
     ) -> ConditionOutcome:
         """Evaluate condition purely against TriggerContext + step config."""
+
+    async def evaluate_async(
+        self,
+        context: TriggerContext,
+        config: dict[str, Any],
+        *,
+        state_data: dict[str, Any] | None = None,
+        incoming_event: InboundEvent | None = None,
+    ) -> ConditionOutcome:
+        """Async-capable evaluation hook used by AutomationExecutor for I/O conditions."""
+        res = self.evaluate(context, config)
+        if inspect.isawaitable(res):
+            return await res
+        return res
 
 
 
@@ -278,9 +300,185 @@ class ConditionRegistry:
         return handler
 
 
+_EMAIL_CANDIDATE_RE = re.compile(
+    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+)
+_OPT_OUT_WORDS = frozenset(
+    {"stop", "cancel", "skip", "no", "no thanks", "unsubscribe"}
+)
+
+
+def extract_valid_email(text: str | None) -> str | None:
+    """
+    Extract and strictly syntax-validate the first email address inside a user DM.
+    Returns normalized lowercase email or None if invalid.
+    """
+    if not text or not text.strip():
+        return None
+    for match in _EMAIL_CANDIDATE_RE.finditer(text):
+        candidate = match.group(0).strip(".,;:!?()[]<>\"'")
+        try:
+            validated = validate_email(candidate, check_deliverability=False)
+            return validated.normalized.lower()
+        except EmailNotValidError:
+            continue
+    return None
+
+
+def is_opt_out_reply(text: str | None) -> bool:
+    if not text:
+        return False
+    cleaned = text.strip().lower().strip(".!?")
+    return cleaned in _OPT_OUT_WORDS
+
+
+class LinkClickedCondition(ConditionHandler):
+    """Checks PostgreSQL `automation_tracked_links.first_clicked_at IS NOT NULL`."""
+
+    condition_type = "tracking.link_clicked"
+
+    def evaluate(
+        self,
+        context: TriggerContext,
+        config: dict[str, Any],
+    ) -> ConditionOutcome:
+        raise NotImplementedError("Use evaluate_async for LinkClickedCondition")
+
+    async def evaluate_async(
+        self,
+        context: TriggerContext,
+        config: dict[str, Any],
+        *,
+        state_data: dict[str, Any] | None = None,
+        incoming_event: InboundEvent | None = None,
+    ) -> ConditionOutcome:
+        from app.modules.automations import tracked_link_repository as link_repo
+
+        state = state_data or {}
+        raw_link_id = state.get("tracked_link_id")
+        if not raw_link_id:
+            return ConditionOutcome(
+                matched=False,
+                reason="NO_TRACKED_LINK_RECORDED",
+            )
+
+        clicked = await link_repo.was_link_clicked(
+            get_pool(),
+            tracked_link_id=UUID(str(raw_link_id)),
+            org_id=context.event.org_id,
+        )
+        return ConditionOutcome(
+            matched=clicked,
+            reason="LINK_CLICKED" if clicked else "LINK_NOT_CLICKED",
+            metadata={"tracked_link_id": str(raw_link_id), "clicked": clicked},
+        )
+
+
+class EmailReplyCondition(ConditionHandler):
+    """
+    Extracts and validates an email address from an inbound DM reply, respects
+    polite opt-out phrases, and saves valid emails idempotently to `contacts`
+    and `contact_captures`.
+    """
+
+    condition_type = "input.valid_email"
+
+    def evaluate(
+        self,
+        context: TriggerContext,
+        config: dict[str, Any],
+    ) -> ConditionOutcome:
+        raise NotImplementedError("Use evaluate_async for EmailReplyCondition")
+
+    async def evaluate_async(
+        self,
+        context: TriggerContext,
+        config: dict[str, Any],
+        *,
+        state_data: dict[str, Any] | None = None,
+        incoming_event: InboundEvent | None = None,
+    ) -> ConditionOutcome:
+        from app.modules.contacts import repository as contacts_repo
+
+        state = state_data or {}
+        reply_text = incoming_event.text if incoming_event is not None else None
+        attempts = int(state.get("email_attempts", 0)) + 1
+        max_attempts = int(config.get("max_attempts", 2))
+
+        if is_opt_out_reply(reply_text):
+            return ConditionOutcome(
+                matched=False,
+                reason="USER_OPTED_OUT_EMAIL",
+                metadata={"attempts": attempts, "opted_out": True},
+                state_updates={
+                    "email_attempts": attempts,
+                    "email_opted_out": True,
+                },
+            )
+
+        valid_email = extract_valid_email(reply_text)
+        if valid_email is None:
+            exhausted = attempts >= max_attempts
+            return ConditionOutcome(
+                matched=False,
+                reason=(
+                    "EMAIL_MAX_ATTEMPTS_EXCEEDED"
+                    if exhausted
+                    else "EMAIL_FORMAT_INVALID"
+                ),
+                metadata={"attempts": attempts, "max_attempts": max_attempts},
+                state_updates={
+                    "email_attempts": attempts,
+                    "email_exhausted": exhausted,
+                },
+            )
+
+        recipient_igsid = state.get("recipient_igsid") or (
+            incoming_event.sender_id if incoming_event else context.event.sender_id
+        )
+        now = datetime.now(UTC)
+        contact = await contacts_repo.upsert_contact(
+            get_pool(),
+            org_id=context.event.org_id,
+            connected_account_id=context.event.connected_account_id,
+            platform=context.event.platform,
+            external_user_id=str(recipient_igsid),
+            username=context.event.sender_username,
+            last_interacted_at=now,
+        )
+        capture_id = await contacts_repo.save_contact_email_capture(
+            get_pool(),
+            org_id=context.event.org_id,
+            contact_id=contact.id,
+            automation_id=UUID(str(state["automation_id"])),
+            execution_id=UUID(str(state["execution_id"])),
+            connected_account_id=context.event.connected_account_id,
+            platform=context.event.platform,
+            email=valid_email,
+            captured_at=now,
+        )
+
+        return ConditionOutcome(
+            matched=True,
+            reason="EMAIL_CAPTURED",
+            metadata={
+                "contact_id": str(contact.id),
+                "capture_id": str(capture_id) if capture_id else None,
+                "attempts": attempts,
+            },
+            state_updates={
+                "contact_id": str(contact.id),
+                "email_captured": True,
+                "email_attempts": attempts,
+            },
+        )
+
+
 condition_registry = ConditionRegistry()
 # Register built-in shared conditions automatically!
 condition_registry.register(MediaScopeCondition())
 condition_registry.register(ExcludeCommentRepliesCondition())
 condition_registry.register(KeywordMatchCondition())
 condition_registry.register(ConditionGroupCondition(condition_registry))
+condition_registry.register(LinkClickedCondition())
+condition_registry.register(EmailReplyCondition())

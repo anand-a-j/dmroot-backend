@@ -46,6 +46,8 @@ _EXEC_COLUMNS = """
     current_step_id,
     waiting_reason,
     resume_at,
+    state_data::text AS state_data,
+    last_user_interaction_at,
     error_code,
     error_message,
     correlation_id,
@@ -547,6 +549,50 @@ async def get_analytics_by_automation(
     )
     counts = {row["status"]: int(row["cnt"]) for row in rows}
     total = sum(counts.values())
+
+    step_rows = await db.fetch(
+        """
+        SELECT s.step_id, COUNT(*) AS cnt
+        FROM automation_step_executions s
+        JOIN automation_executions e ON e.id = s.execution_id
+        WHERE e.org_id = $1
+          AND e.automation_id = $2
+          AND s.status = 'succeeded'
+          AND s.step_id IN (
+              'opening_dm', 'wait_opening_click', 'check_follow_status',
+              'send_link_dm', 'send_followup_dm'
+          )
+        GROUP BY s.step_id
+        """,
+        org_id,
+        automation_id,
+    )
+    step_counts = {r["step_id"]: int(r["cnt"]) for r in step_rows}
+
+    link_clicked = await db.fetchval(
+        """
+        SELECT COUNT(*)
+        FROM automation_tracked_links
+        WHERE org_id = $1
+          AND automation_id = $2
+          AND first_clicked_at IS NOT NULL
+        """,
+        org_id,
+        automation_id,
+    )
+
+    emails_collected = await db.fetchval(
+        """
+        SELECT COUNT(*)
+        FROM contact_captures
+        WHERE org_id = $1
+          AND automation_id = $2
+          AND field_name = 'email'
+        """,
+        org_id,
+        automation_id,
+    )
+
     return AutomationAnalyticsResponse(
         automation_id=automation_id,
         total_executions=total,
@@ -559,6 +605,142 @@ async def get_analytics_by_automation(
         waiting=counts.get("waiting", 0),
         cancelled=counts.get("cancelled", 0),
         needs_attention=counts.get("needs_attention", 0),
+        opening_dm_sent=step_counts.get("opening_dm", 0),
+        button_clicked=step_counts.get("wait_opening_click", 0),
+        follow_verified=step_counts.get("check_follow_status", 0),
+        link_dm_sent=step_counts.get("send_link_dm", 0),
+        link_clicked=int(link_clicked or 0),
+        followup_dm_sent=step_counts.get("send_followup_dm", 0),
+        emails_collected=int(emails_collected or 0),
+    )
+
+
+async def suspend_execution_waiting(
+    db: DBExecutor,
+    *,
+    execution_id: UUID,
+    current_step_id: str,
+    waiting_reason: str,
+    resume_at: datetime,
+    state_data: dict[str, Any],
+) -> None:
+    """Pause an execution cleanly in PostgreSQL without blocking any Celery worker."""
+    await db.execute(
+        """
+        UPDATE automation_executions
+        SET status = 'waiting',
+            current_step_id = $2,
+            waiting_reason = $3,
+            resume_at = $4,
+            state_data = $5::text::jsonb
+        WHERE id = $1
+        """,
+        execution_id,
+        current_step_id,
+        waiting_reason,
+        resume_at,
+        json.dumps(state_data),
+    )
+
+
+async def merge_execution_state(
+    db: DBExecutor,
+    *,
+    execution_id: UUID,
+    state_patch: dict[str, Any],
+    external_actor_id: str | None = None,
+    last_user_interaction_at: datetime | None = None,
+) -> None:
+    """Atomically merge runtime keys into `state_data` and refresh 24h interaction clock."""
+    await db.execute(
+        """
+        UPDATE automation_executions
+        SET state_data = state_data || $2::text::jsonb,
+            external_actor_id = COALESCE($3, external_actor_id),
+            last_user_interaction_at = COALESCE($4, last_user_interaction_at)
+        WHERE id = $1
+        """,
+        execution_id,
+        json.dumps(state_patch),
+        external_actor_id,
+        last_user_interaction_at,
+    )
+
+
+async def find_waiting_execution_by_id(
+    db: DBExecutor,
+    *,
+    org_id: UUID,
+    connected_account_id: UUID,
+    execution_id: UUID,
+) -> asyncpg.Record | None:
+    """Exact waiting execution lookup when a signed Postback button token arrives."""
+    return await db.fetchrow(
+        """
+        SELECT id, org_id, automation_id, connected_account_id, platform,
+               trigger_type, current_step_id, waiting_reason,
+               state_data::text AS state_data, last_user_interaction_at
+        FROM automation_executions
+        WHERE id = $1
+          AND org_id = $2
+          AND connected_account_id = $3
+          AND status = 'waiting'
+        """,
+        execution_id,
+        org_id,
+        connected_account_id,
+    )
+
+
+async def find_latest_waiting_execution_for_actor(
+    db: DBExecutor,
+    *,
+    org_id: UUID,
+    connected_account_id: UUID,
+    external_actor_id: str,
+    waiting_reasons: tuple[str, ...],
+) -> asyncpg.Record | None:
+    """Match an inbound DM reply to the user's most recent waiting execution."""
+    return await db.fetchrow(
+        """
+        SELECT id, org_id, automation_id, connected_account_id, platform,
+               trigger_type, current_step_id, waiting_reason,
+               state_data::text AS state_data, last_user_interaction_at
+        FROM automation_executions
+        WHERE org_id = $1
+          AND connected_account_id = $2
+          AND external_actor_id = $3
+          AND status = 'waiting'
+          AND waiting_reason = ANY($4::text[])
+        ORDER BY updated_at DESC
+        LIMIT 1
+        """,
+        org_id,
+        connected_account_id,
+        external_actor_id,
+        list(waiting_reasons),
+    )
+
+
+async def list_due_waiting_executions(
+    db: DBExecutor,
+    *,
+    now: datetime,
+    limit: int = 100,
+) -> list[asyncpg.Record]:
+    """Find waiting executions whose delay timer or wait timeout has arrived."""
+    return await db.fetch(
+        """
+        SELECT id, org_id, waiting_reason, current_step_id
+        FROM automation_executions
+        WHERE status = 'waiting'
+          AND resume_at IS NOT NULL
+          AND resume_at <= $1
+        ORDER BY resume_at ASC
+        LIMIT $2
+        """,
+        now,
+        limit,
     )
 
 

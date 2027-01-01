@@ -85,3 +85,11 @@ class AutomationAnalyticsResponse(BaseModel):
     waiting: int = 0
     cancelled: int = 0
     needs_attention: int = 0
+    # Phase 5.7 interactive funnel counters
+    opening_dm_sent: int = 0
+    button_clicked: int = 0
+    follow_verified: int = 0
+    link_dm_sent: int = 0
+    link_clicked: int = 0
+    followup_dm_sent: int = 0
+    emails_collected: int = 0

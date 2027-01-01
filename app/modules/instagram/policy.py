@@ -1,27 +1,18 @@
-# WHAT THIS CODE DOES:
-#     Implements `InstagramPolicyEvaluator(PlatformPolicyEvaluator)` to validate:
-#       1. Account readiness before creating/updating/activating an automation:
-#          - Connected account platform == 'instagram'
-#          - Connected account status == 'active'
-#          - Access token is not expired
-#          - Account is subscribed to Meta webhooks (`webhook_subscribed_at` set)
-#          - Every required capability is supported (never silently skips unsupported!)
-#          - Every required OAuth scope for `account.auth_flow` is in `granted_permissions`
-#       2. Action-level runtime eligibility right before calling Meta:
-#          - `instagram.private_comment_reply`: checks 7-day `PRIVATE_REPLY_WINDOW`
-#            from comment `occurred_at`, plus valid `comment_id` and message scopes.
-#          - `instagram.public_comment_reply`: checks valid `comment_id` and comment scopes.
+"""
+Instagram Meta-first policy & eligibility evaluator (configuration time + runtime).
 
-# WHY IT EXISTS:
-#     Section 17 requires a dedicated platform-specific eligibility layer so Meta's
-#     strict rules (scopes, login setups, 7-day window, unsupported Follow Gate)
-#     are enforced consistently at BOTH configuration time and execution time.
-
+Enforces centrally:
+  - Account status, non-expired token, webhook subscription, granted OAuth scopes.
+  - Meta's 7-day Private Reply window for Opening DM / Private Reply.
+  - Meta's 24-hour Standard Messaging Window (with 5-min safety buffer) for all
+    subsequent DMs (Follow Prompt, Email Prompt, Link DM, Follow-up DM).
+  - User messaging consent requirement before Follow Verification (`GET /{IGSID}`).
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.enum.platform import Platform, PlatformAccountStatus
@@ -39,9 +30,43 @@ from app.modules.instagram.capabilities import (
     CAP_IG_COMMENTS_PRIVATE_REPLY,
     CAP_IG_COMMENTS_PUBLIC_REPLY,
     CAP_IG_DM_SEND,
+    CAP_IG_FOLLOW_GATE_CONSENTED_DM,
+    CAP_IG_INTERACTIVE_TEMPLATES,
     INSTAGRAM_CAPABILITIES,
     INSTAGRAM_CAPABILITY_SCOPES,
 )
+
+_ACTION_TO_CAPABILITY: dict[str, str] = {
+    "instagram.public_comment_reply": CAP_IG_COMMENTS_PUBLIC_REPLY,
+    "instagram.private_comment_reply": CAP_IG_COMMENTS_PRIVATE_REPLY,
+    "instagram.opening_dm": CAP_IG_COMMENTS_PRIVATE_REPLY,
+    "instagram.send_follow_prompt_dm": CAP_IG_INTERACTIVE_TEMPLATES,
+    "instagram.send_link_dm": CAP_IG_INTERACTIVE_TEMPLATES,
+    "instagram.send_text_dm": CAP_IG_DM_SEND,
+    "instagram.send_dm": CAP_IG_DM_SEND,
+    "instagram.check_follow_status": CAP_IG_FOLLOW_GATE_CONSENTED_DM,
+}
+
+_WINDOW_24H_ACTIONS = frozenset(
+    {
+        "instagram.send_follow_prompt_dm",
+        "instagram.send_link_dm",
+        "instagram.send_text_dm",
+        "instagram.send_dm",
+    }
+)
+
+
+def _parse_iso_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.fromisoformat(value)
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
 
 
 class InstagramPolicyEvaluator(PlatformPolicyEvaluator):
@@ -62,9 +87,7 @@ class InstagramPolicyEvaluator(PlatformPolicyEvaluator):
             reasons.append(
                 EligibilityReason(
                     code="PLATFORM_MISMATCH",
-                    message=(
-                        f"Expected an Instagram account, got '{account.platform}'"
-                    ),
+                    message=f"Expected an Instagram account, got '{account.platform}'",
                 )
             )
             return reasons
@@ -94,7 +117,7 @@ class InstagramPolicyEvaluator(PlatformPolicyEvaluator):
                     code="WEBHOOK_NOT_SUBSCRIBED",
                     message=(
                         "Instagram account is not subscribed to webhooks. "
-                        "Reconnect the account to receive real-time comment events."
+                        "Reconnect the account to receive real-time events."
                     ),
                 )
             )
@@ -122,10 +145,7 @@ class InstagramPolicyEvaluator(PlatformPolicyEvaluator):
                     message=f"Unsupported Instagram auth_flow '{account.auth_flow}'",
                 )
             )
-            return EligibilityCheckResult(
-                is_eligible=False,
-                reasons=tuple(reasons),
-            )
+            return EligibilityCheckResult(is_eligible=False, reasons=tuple(reasons))
 
         granted = set(account.granted_permissions)
 
@@ -189,12 +209,7 @@ class InstagramPolicyEvaluator(PlatformPolicyEvaluator):
     ) -> EligibilityCheckResult:
         current_time = now or datetime.now(UTC)
 
-        action_to_capability = {
-            "instagram.public_comment_reply": CAP_IG_COMMENTS_PUBLIC_REPLY,
-            "instagram.private_comment_reply": CAP_IG_COMMENTS_PRIVATE_REPLY,
-            "instagram.send_dm": CAP_IG_DM_SEND,
-        }
-        cap = action_to_capability.get(action_type)
+        cap = _ACTION_TO_CAPABILITY.get(action_type)
         if cap is None:
             return EligibilityCheckResult(
                 is_eligible=False,
@@ -213,10 +228,11 @@ class InstagramPolicyEvaluator(PlatformPolicyEvaluator):
         )
         reasons = list(base_check.reasons)
 
-        # Action-specific Meta platform rules:
+        # 1. Comment-linked actions (Public Reply + Opening DM / Private Reply)
         if action_type in (
             "instagram.public_comment_reply",
             "instagram.private_comment_reply",
+            "instagram.opening_dm",
         ):
             comment_id = event_context.get("comment_id")
             if not comment_id or not str(comment_id).strip():
@@ -228,34 +244,85 @@ class InstagramPolicyEvaluator(PlatformPolicyEvaluator):
                     )
                 )
 
-        if action_type == "instagram.private_comment_reply":
-            occurred_at = event_context.get("occurred_at")
-            if isinstance(occurred_at, datetime):
-                # Enforce Meta's official 7-day Private Reply eligibility window!
-                if current_time - occurred_at > c.PRIVATE_REPLY_WINDOW:
+        if action_type in ("instagram.private_comment_reply", "instagram.opening_dm"):
+            occurred_at = _parse_iso_datetime(event_context.get("occurred_at"))
+            if (
+                occurred_at is not None
+                and (current_time - occurred_at) > c.PRIVATE_REPLY_WINDOW
+            ):
+                reasons.append(
+                    EligibilityReason(
+                        code="PRIVATE_REPLY_WINDOW_EXPIRED",
+                        message=(
+                            "Comment is older than Meta's 7-day Private Reply window "
+                            "and is no longer eligible for a private reply."
+                        ),
+                        capability=cap,
+                    )
+                )
+
+        # 2. Post-Opening DM actions (STRICT 24-hour Standard Messaging Window!)
+        if action_type in _WINDOW_24H_ACTIONS:
+            recipient_igsid = event_context.get("recipient_igsid")
+            if not recipient_igsid or not str(recipient_igsid).strip():
+                reasons.append(
+                    EligibilityReason(
+                        code="MISSING_RECIPIENT_IGSID",
+                        message="User must interact with the Opening DM before sending follow-up DMs.",
+                        capability=cap,
+                    )
+                )
+
+            last_interaction = _parse_iso_datetime(
+                event_context.get("last_user_interaction_at")
+                or event_context.get("occurred_at")
+            )
+            if last_interaction is None:
+                reasons.append(
+                    EligibilityReason(
+                        code="MESSAGING_WINDOW_NOT_OPEN",
+                        message=(
+                            "Cannot send standard DM before the user clicks the Opening DM "
+                            "button or replies (Meta 24-hour messaging window rule)."
+                        ),
+                        capability=cap,
+                    )
+                )
+            else:
+                safe_buffer = getattr(
+                    c, "MESSAGING_WINDOW_SAFE_BUFFER", timedelta(minutes=5)
+                )
+                effective_window = c.MESSAGING_WINDOW - safe_buffer
+                if (current_time - last_interaction) > effective_window:
                     reasons.append(
                         EligibilityReason(
-                            code="PRIVATE_REPLY_WINDOW_EXPIRED",
+                            code="MESSAGING_WINDOW_EXPIRED",
                             message=(
-                                "Comment is older than Meta's 7-day Private Reply window "
-                                "and is no longer eligible for a private reply."
+                                "More than 24 hours have passed since the user's last DM "
+                                "interaction. Meta policy blocks further automated messages."
                             ),
                             capability=cap,
                         )
                     )
 
-        if action_type == "instagram.send_dm":
-            occurred_at = event_context.get("occurred_at")
-            if isinstance(occurred_at, datetime):
-                # Enforce Meta's official 24-hour standard messaging window!
-                if current_time - occurred_at > c.MESSAGING_WINDOW:
-                    reasons.append(
-                        EligibilityReason(
-                            code="MESSAGING_WINDOW_EXPIRED",
-                            message="Outside Meta's 24-hour customer messaging window.",
-                            capability=cap,
-                        )
+        # 3. Consented Follow Verification (`GET /{IGSID}?fields=is_user_follow_business`)
+        if action_type == "instagram.check_follow_status":
+            if not event_context.get("recipient_igsid"):
+                reasons.append(
+                    EligibilityReason(
+                        code="MISSING_RECIPIENT_IGSID",
+                        message="IGSID is required to check follower status.",
+                        capability=cap,
                     )
+                )
+            if _parse_iso_datetime(event_context.get("last_user_interaction_at")) is None:
+                reasons.append(
+                    EligibilityReason(
+                        code="USER_CONSENT_REQUIRED",
+                        message="User must interact with the Opening DM before follow verification.",
+                        capability=cap,
+                    )
+                )
 
         return EligibilityCheckResult(
             is_eligible=len(reasons) == 0,

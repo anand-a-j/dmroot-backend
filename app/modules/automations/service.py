@@ -51,11 +51,14 @@ from app.modules.automations.execution_schemas import (
 from app.modules.automations.schemas import (
     AutomationCreateRequest,
     AutomationListResponse,
+    AutomationPreviewRequest,
     AutomationResponse,
     AutomationUpdateRequest,
 )
 from app.modules.automations.templates.registry import template_registry
 from app.modules.connected_accounts import repository as accounts_repo
+from app.modules.contacts import repository as contacts_repo
+from app.modules.contacts.schemas import CapturedLeadListResponse
 from app.modules.entitlements.service import entitlement_service
 
 logger = logging.getLogger(__name__)
@@ -515,4 +518,48 @@ async def get_automation_analytics(
         db,
         org_id=org_id,
         automation_id=automation_id,
+    )
+
+
+def preview_automation_config(
+    *,
+    payload: AutomationPreviewRequest,
+) -> dict:
+    """Validate draft config and build visual workflow blocks & sample DM previews."""
+    tpl = template_registry.get(payload.platform, payload.template_slug)
+    validated = tpl.validate_config(payload.config)
+    if hasattr(tpl, "build_visual_preview"):
+        return tpl.build_visual_preview(
+            validated, sample_username=payload.sample_username
+        )
+    plan = tpl.compile_plan(validated)
+    return {
+        "template_slug": tpl.metadata.slug,
+        "schema_version": tpl.metadata.schema_version,
+        "compiled_step_count": len(plan.steps),
+    }
+
+
+async def list_automation_leads(
+    *,
+    org_id: UUID,
+    automation_id: UUID,
+    limit: int = 20,
+    offset: int = 0,
+) -> CapturedLeadListResponse:
+    db = get_pool()
+    if await repo.get_by_id(db, org_id=org_id, automation_id=automation_id) is None:
+        raise NotFoundException("Automation not found")
+    items, total = await contacts_repo.list_leads_by_automation(
+        db,
+        org_id=org_id,
+        automation_id=automation_id,
+        limit=limit,
+        offset=offset,
+    )
+    return CapturedLeadListResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
     )

@@ -18,6 +18,7 @@ from uuid import UUID
 
 from app.modules.automations.engine.executor import (
     TASK_EXECUTE_AUTOMATION,
+    TASK_RESUME_DUE_WAITING,
     RetryableStepError,
     automation_executor,
 )
@@ -53,3 +54,13 @@ def execute_automation_run(self, execution_id: str) -> str:
 def sweep_stale_executions() -> int:
     """Periodic Beat job requeuing executions left stuck after a worker crash."""
     return run_async(automation_executor.sweep_stale_executions())
+
+
+@celery_app.task(
+    name=TASK_RESUME_DUE_WAITING,
+    max_retries=0,
+    time_limit=120,
+)
+def resume_due_waiting() -> int:
+    """Periodic Beat job waking due delay timers & expired wait steps."""
+    return run_async(automation_executor.resume_due_waiting_executions())

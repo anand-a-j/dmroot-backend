@@ -22,6 +22,7 @@ from app.core.logging import setup_logging
 from app.core.redis import close_redis, get_redis
 from app.core.responses import success_response
 from app.middleware.request_logging import request_logging_middleware
+from app.modules.automations.redirect_router import router as redirect_router
 from app.modules.automations.templates.registry import template_registry
 from app.modules.instagram.bootstrap import register_instagram_plugin
 
@@ -118,4 +119,5 @@ async def health_check() -> JSONResponse:
     return JSONResponse(status_code=200 if healthy else 503, content=payload)
 
 
+app.include_router(redirect_router)
 app.include_router(api_router)

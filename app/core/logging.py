@@ -61,9 +61,7 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(log_data)
 
 
-def setup_logging_reference(environment: str = "development", log_level: str = "INFO") -> None:
-    from app.core.logging import JSONFormatter, RedactingFilter
-
+def setup_logging(environment: str = "development", log_level: str = "INFO") -> None:
     handler = logging.StreamHandler(sys.stdout)
   
     # are scrubbed from every log line and traceback!

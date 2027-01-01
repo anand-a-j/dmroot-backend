@@ -88,3 +88,13 @@ class InstagramCommentCreatedTrigger(TriggerHandler):
             account=account,
             hydrated_fields=hydrated,
         )
+
+
+class InstagramPostbackReceivedTrigger(TriggerHandler):
+    trigger_type = "instagram.postback.received"
+    platform = Platform.INSTAGRAM.value
+
+
+class InstagramMessageReceivedTrigger(TriggerHandler):
+    trigger_type = "instagram.message.received"
+    platform = Platform.INSTAGRAM.value

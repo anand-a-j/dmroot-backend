@@ -92,3 +92,12 @@ class AutomationListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class AutomationPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    platform: str = Field(default="instagram", min_length=1, max_length=30)
+    template_slug: str = Field(default="comment_to_dm", min_length=1, max_length=100)
+    config: dict[str, Any] = Field(default_factory=dict)
+    sample_username: str = Field(default="alex_creator", min_length=1, max_length=50)

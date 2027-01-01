@@ -38,6 +38,11 @@ class CompiledStep:
     config: dict[str, Any] = field(default_factory=dict)
     on_true: str | None = None  # step_id or None (continue/end)
     on_false: str | None = None  # step_id or "end" (stop execution cleanly)
+    next_step_id: str | None = None  # explicit next step_id after action/wait/delay (or "end")
+    timeout_step_id: str | None = None  # jump target when WAIT times out (default "end")
+    timeout_seconds: int | None = None  # WAIT timeout or DELAY duration in seconds
+    wait_event_types: tuple[str, ...] = ()  # inbound event types that resume WAIT
+    allow_reentry: bool = False  # True only for bounded interactive loop steps
     continue_on_error: bool = False
     max_retries: int = 3
 

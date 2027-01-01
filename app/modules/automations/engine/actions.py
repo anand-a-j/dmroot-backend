@@ -25,6 +25,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from app.integrations.events import InboundEvent
 from app.modules.automations.engine.triggers import TriggerContext
 
 
@@ -46,6 +47,8 @@ class ActionExecutionContext:
     trigger_context: TriggerContext
     step_config: dict[str, Any]
     correlation_id: str | None = None
+    state_data: dict[str, Any] = field(default_factory=dict)
+    incoming_event: InboundEvent | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +60,7 @@ class ActionResult:
     error_code: str | None = None
     error_message: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    state_updates: dict[str, Any] = field(default_factory=dict)
 
 
 class ActionHandler(ABC):

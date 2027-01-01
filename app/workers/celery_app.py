@@ -94,6 +94,10 @@ celery_app.conf.update(
             "task": "automations.sweep_stale_executions",
             "schedule": 300.0,  # Run every 5 minutes
         },
+        "automations-resume-due-waiting": {
+            "task": "automations.resume_due_waiting",
+            "schedule": 60.0,  # Run every 60 seconds
+        },
     },
 )
 

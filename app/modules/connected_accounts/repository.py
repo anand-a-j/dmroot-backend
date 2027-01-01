@@ -801,6 +801,7 @@ async def get_capability_context(
             org_id,
             platform,
             platform_account_id,
+            username,
             status,
             auth_flow,
             token_type,

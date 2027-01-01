@@ -210,9 +210,16 @@ async def handle_data_deletion(raw_body: bytes) -> str:
                     platform_account_id=user_id,
                     scrub_profile=True,
                 )
+                account_ids = [row["id"] for row in accounts]
                 await repo.delete_events_for_accounts(
                     db=conn,
-                    account_ids=[row["id"] for row in accounts],
+                    account_ids=account_ids,
+                )
+                from app.modules.contacts import repository as contacts_repo
+
+                await contacts_repo.delete_contacts_for_accounts(
+                    db=conn,
+                    account_ids=account_ids,
                 )
             await repo.finish_deletion_request(
                 db=conn,

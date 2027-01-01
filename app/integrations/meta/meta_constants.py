@@ -70,7 +70,11 @@ UNIFIED_LOGIN_REQUIRED_PERMISSIONS: Final[tuple[str, ...]] = (
 # --------------------
 
 # (Later can add additional fields for automations)
-INSTAGRAM_WEBHOOK_FIELDS: Final[tuple[str, ...]] = ("comments", "messages")
+INSTAGRAM_WEBHOOK_FIELDS: Final[tuple[str, ...]] = (
+    "comments",
+    "messages",
+    "messaging_postbacks",
+)
 
 WEBHOOK_SIGNATURE_HEADER: Final[str] = "X-Hub-Signature-256"
 WEBHOOK_SIGNATURE_PREFIX: Final[str] = "sha256="
@@ -87,6 +91,10 @@ PRIVATE_REPLY_WINDOW: Final[timedelta] = timedelta(days=7)
 # After the person replies to a message, further messages are allowed within
 # this standard messaging window.
 MESSAGING_WINDOW: Final[timedelta] = timedelta(hours=24)
+# Safety buffer inside Meta's 24-hour Standard Messaging Window to prevent clock-skew rejections.
+MESSAGING_WINDOW_SAFE_BUFFER: Final[timedelta] = timedelta(minutes=5)
+MAX_FOLLOWUP_DELAY_MINUTES: Final[int] = 23 * 60  # 1,380 minutes = 23 hours max
+DEFAULT_INTERACTION_WAIT_HOURS: Final[int] = 23
 
 
 # OAuth state (CSRF protection for the connect flow)
@@ -127,6 +135,7 @@ PLATFORM_INSTAGRAM: Final[str] = "instagram"
 
 EVENT_TYPE_COMMENT: Final[str] = "comment"
 EVENT_TYPE_MESSAGE: Final[str] = "message"
+EVENT_TYPE_POSTBACK: Final[str] = "postback"
 
 
 # HTTP client
@@ -138,19 +147,22 @@ HTTP_CONNECT_TIMEOUT_SECONDS: Final[float] = 5.0
 ERROR_CODE_TOKEN_INVALID: Final[int] = 190
 ERROR_CODE_PERMISSION: Final[int] = 10
 ERROR_CODE_OWNER_DISABLED: Final[int] = 200
+ERROR_CODE_USER_CONSENT_REQUIRED: Final[int] = 230
 PERMISSION_ERROR_RANGE: Final[tuple[int, int]] = (200, 299)
 RATE_LIMIT_ERROR_CODES: Final[frozenset[int]] = frozenset({4, 17, 32, 613, 80002})
 TRANSIENT_ERROR_CODES: Final[frozenset[int]] = frozenset({1, 2})
 SUBCODE_OUTSIDE_WINDOW: Final[int] = 2534022
+SUBCODE_OUTSIDE_WINDOW_CODES: Final[frozenset[int]] = frozenset({2534022, 2018278})
 SUBCODE_OWNER_DISABLED_DMS: Final[int] = 2534041
 DEFAULT_RATE_LIMIT_RETRY_SECONDS: Final[int] = 60
 
 
-# Messaging and usage back-off
-# -------------------------------
-
-# TODO: Reported by a third-party source for Instagram; verify against Meta docs.
+# Interactive messaging limits (Meta official Button Template & Quick Replies rules)
 MAX_MESSAGE_TEXT_LENGTH: Final[int] = 800
+MAX_BUTTON_TITLE_LENGTH: Final[int] = 20
+MAX_TEMPLATE_BUTTONS: Final[int] = 3
+MAX_QUICK_REPLIES: Final[int] = 13
+MAX_POSTBACK_PAYLOAD_LENGTH: Final[int] = 1000
 
 
 # When Meta's usage headers report this much of the quota used, pause sending

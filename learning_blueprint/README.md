@@ -32,8 +32,9 @@
 | **Phase 3** | `phase_3_automation_crud/` | Implemented | Automation CRUD, draft/active/paused lifecycle, `ig.automations_active` limit |
 | **Phase 4** | `phase_4_execution_engine/` | Implemented | Shared trigger/condition/action registries, step runner, Celery task, execution history |
 | **Phase 5** | `phase_5_instagram_comment_to_dm/` | Implemented | IG Comment-to-DM template E2E, media picker API, public + private reply actions |
-| **Phase 5.5** | `phase_5_5_mvp_polish_and_wiring/` | **Ready for review (MVP Launch Checklist!)** | Startup & router wiring, 11 critical bug fixes, dev/prod env hardening, dead-code cleanup |
-| **Phase 6** | `phase_6_story_reply_and_waiting/` | Planned (after MVP testing) | `messaging[]` webhook parsing, `waiting` resumption, Story Reply, DM Keyword, 2-step Follow Gate |
+| **Phase 5.5** | `phase_5_5_mvp_polish_and_wiring/` | **Implemented / Final Boot Checks** | Startup & router wiring, 11 critical bug fixes, dev/prod env hardening, dead-code cleanup |
+| **Phase 5.7** | `phase_5_7_comment_to_dm_v2/` | **Implemented** | Interactive Comment-to-DM v2: Opening DM button, Follow Verification loop, Email Collection (`before_link`), Tracked Link DM, Delayed Follow-up (`<= 23h`), Visual Preview API |
+| **Phase 6** | `phase_6_story_reply_and_waiting/` | Planned (after Phase 5.7) | Instagram Story Reply, DM Keyword Reply, Mention Automation |
 | **Phase 7** | `phase_7_whatsapp_and_telegram/` | Planned (after MVP testing) | Independent WhatsApp Cloud API & Telegram platform plugins on unchanged core |
 
 ---
@@ -46,6 +47,7 @@ Start here anytime you want the big picture without getting lost in code:
 - **[`docs/HOW_EVERYTHING_WORKS_SIMPLE_GUIDE.md`](./docs/HOW_EVERYTHING_WORKS_SIMPLE_GUIDE.md)** — Restaurant analogy + quick plain-English glossary for Celery, Redis, Tenant Isolation, Idempotency, Transactions, Locks, Reserve/Commit/Release, and Webhooks.
 - **[`docs/META_OUTSIDE_CODE_SETUP_GUIDE.md`](./docs/META_OUTSIDE_CODE_SETUP_GUIDE.md)** — Complete step-by-step outside-code checklist for Instagram Professional Account settings, ngrok HTTPS tunnel, Meta Developer Portal (`instagram_login`), Instagram Testers, Webhooks, `.env`, and troubleshooting the top 10 live Meta errors.
 - **[`docs/API_REFERENCE_AND_MANUAL_TESTING_GUIDE.md`](./docs/API_REFERENCE_AND_MANUAL_TESTING_GUIDE.md)** — Full reference of all 29 MVP endpoints + copy-paste Windows PowerShell commands for local API testing and live Instagram Comment-to-DM testing.
+- **[`docs/PHASE_5_7_INTERACTIVE_COMMENT_TO_DM_GUIDE.md`](./docs/PHASE_5_7_INTERACTIVE_COMMENT_TO_DM_GUIDE.md)** — Plain-English guide to the complete Phase 5.7 Interactive Comment-to-DM v2 workflow (Opening DM buttons, consented Follow Verification, Email Collection, bot-safe Tracked Link redirects, 23h Follow-up Delay, Meta Policy shields, and Visual Builder APIs).
 - **[`docs/NEXT_PHASES_AND_WHATSAPP_ROADMAP.md`](./docs/NEXT_PHASES_AND_WHATSAPP_ROADMAP.md)** — What you can build after MVP testing (Phase 6 Instagram expansions + Phase 7 WhatsApp Business Cloud API setup & integration).
 
 ---

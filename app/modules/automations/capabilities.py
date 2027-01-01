@@ -43,6 +43,7 @@ class AccountCapabilityContext:
     token_expires_at: datetime | None
     granted_permissions: tuple[str, ...]
     webhook_subscribed_at: datetime | None
+    username: str | None = None
 
     @classmethod
     def from_record(cls, row: asyncpg.Record) -> AccountCapabilityContext:
@@ -58,6 +59,7 @@ class AccountCapabilityContext:
             token_expires_at=row.get("token_expires_at"),
             granted_permissions=tuple(str(p) for p in raw_perms),
             webhook_subscribed_at=row.get("webhook_subscribed_at"),
+            username=row.get("username"),
         )
 
 

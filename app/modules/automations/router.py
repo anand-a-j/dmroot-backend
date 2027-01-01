@@ -30,6 +30,7 @@ from app.modules.automations import service, template_service
 from app.modules.automations.enums import AutomationStatus, ExecutionStatus
 from app.modules.automations.schemas import (
     AutomationCreateRequest,
+    AutomationPreviewRequest,
     AutomationUpdateRequest,
 )
 
@@ -58,6 +59,20 @@ async def list_automation_templates(
     return success_response(
         data=[t.model_dump(mode="json") for t in templates],
         message="Automation templates retrieved successfully",
+    )
+
+
+@router.post("/preview")
+async def preview_automation(
+    payload: AutomationPreviewRequest,
+    current_user: OrgUserDep,
+) -> dict:
+    """Validate draft config and return visual workflow blocks + rendered DM previews."""
+    assert current_user.org_id is not None
+    preview = service.preview_automation_config(payload=payload)
+    return success_response(
+        data=preview,
+        message="Automation preview generated successfully",
     )
 
 
@@ -239,4 +254,25 @@ async def get_analytics(
     return success_response(
         data=result.model_dump(mode="json"),
         message="Automation analytics retrieved successfully",
+    )
+
+
+@router.get("/{automation_id}/leads")
+async def list_leads(
+    automation_id: UUID,
+    current_user: OrgUserDep,
+    limit: int = Query(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    """List emails and structured lead fields captured by one automation."""
+    assert current_user.org_id is not None
+    result = await service.list_automation_leads(
+        org_id=current_user.org_id,
+        automation_id=automation_id,
+        limit=limit,
+        offset=offset,
+    )
+    return success_response(
+        data=result.model_dump(mode="json"),
+        message="Automation leads retrieved successfully",
     )

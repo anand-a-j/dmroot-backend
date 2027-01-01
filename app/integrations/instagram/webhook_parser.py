@@ -1,20 +1,18 @@
 """
 Instagram webhook payloads -> per-event records -> normalized InboundEvent.
 
-Two steps, on purpose:
+Supports:
+  1. `entry[].changes[]` (`field == "comments"`) -> `instagram.comment.created`
+  2. `entry[].messaging[]` (`postback`)          -> `instagram.postback.received`
+  3. `entry[].messaging[]` (`message` / `quick_reply`) -> `instagram.message.received`
 
-1. ``split_instagram_payload``: at receive time. Cuts one webhook body into
-   single events, each with a stable dedupe key. Unsupported fields (reactions,
-   postbacks, read receipts, live comments) are ignored.
-2. ``to_inbound_event``: at processing time, from the stored single event.
-   Returns None for events we must not act on (our own comments, echoes).
-
-Payload shapes follow Meta's Instagram webhook docs; confirm against the real
-payloads captured during development (see docs/instagram-testing-pending.md).
+Ignores outbound echoes, deleted messages, own-account activity, read/delivery
+receipts, and reactions cleanly.
 """
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -46,6 +44,7 @@ def split_instagram_payload(body: dict[str, Any]) -> list[RawEvent]:
             continue
         account_id = str(entry["id"])
 
+        # 1. Comment events (`changes[]`)
         for change in _as_list(entry.get("changes")):
             if not isinstance(change, dict) or change.get("field") != "comments":
                 continue
@@ -65,6 +64,70 @@ def split_instagram_payload(body: dict[str, Any]) -> list[RawEvent]:
                     },
                 )
             )
+
+        # 2. Direct messaging & interactive postback events (`messaging[]`)
+        for item in _as_list(entry.get("messaging")):
+            if not isinstance(item, dict):
+                continue
+
+            sender_id = _as_str((item.get("sender") or {}).get("id"))
+            if not sender_id or sender_id == account_id:
+                continue  # Ignore our own outbound messages / echoes early.
+
+            # 2a. Postback button click (`messaging_postbacks`)
+            postback = item.get("postback")
+            if isinstance(postback, dict) and postback.get("payload"):
+                mid = _as_str(postback.get("mid"))
+                if mid:
+                    dedupe_id = mid
+                else:
+                    raw_sig = f"{sender_id}:{item.get('timestamp')}:{postback.get('payload')}"
+                    dedupe_id = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()[:32]
+
+                events.append(
+                    RawEvent(
+                        platform=c.PLATFORM_INSTAGRAM,
+                        external_account_id=account_id,
+                        event_type=c.EVENT_TYPE_POSTBACK,
+                        dedupe_key=f"postback:{dedupe_id}",
+                        payload={
+                            "entry_id": account_id,
+                            "time": entry.get("time"),
+                            "item": item,
+                        },
+                    )
+                )
+                continue
+
+            # 2b. Incoming DM text or Quick Reply tap (`messages`)
+            message = item.get("message")
+            if isinstance(message, dict):
+                if message.get("is_echo") or message.get("is_deleted"):
+                    continue
+                mid = _as_str(message.get("mid"))
+                if not mid:
+                    continue
+                has_text = bool(message.get("text"))
+                has_qr = isinstance(message.get("quick_reply"), dict) and bool(
+                    message["quick_reply"].get("payload")
+                )
+                if not has_text and not has_qr:
+                    continue
+
+                events.append(
+                    RawEvent(
+                        platform=c.PLATFORM_INSTAGRAM,
+                        external_account_id=account_id,
+                        event_type=c.EVENT_TYPE_MESSAGE,
+                        dedupe_key=f"message:{mid}",
+                        payload={
+                            "entry_id": account_id,
+                            "time": entry.get("time"),
+                            "item": item,
+                        },
+                    )
+                )
+
     return events
 
 
@@ -105,13 +168,49 @@ def to_inbound_event(
             occurred_at=_from_epoch(payload.get("time"), millis=False),
         )
 
+    if event_type in (c.EVENT_TYPE_POSTBACK, "instagram.postback.received"):
+        item = payload.get("item") or {}
+        postback = item.get("postback") or {}
+        sender_id = _as_str((item.get("sender") or {}).get("id"))
+        if not sender_id or sender_id == external_account_id:
+            return None
+
+        pb_payload = _as_str(postback.get("payload"))
+        if not pb_payload:
+            return None
+
+        return InboundEvent(
+            platform=c.PLATFORM_INSTAGRAM,
+            event_type="instagram.postback.received",
+            org_id=org_id,
+            connected_account_id=connected_account_id,
+            webhook_event_id=webhook_event_id,
+            external_account_id=external_account_id,
+            external_event_id=external_event_id,
+            external_event_key=f"postback:{external_event_id}",
+            sender_id=sender_id,
+            message_id=_as_str(postback.get("mid")),
+            postback_payload=pb_payload,
+            postback_title=_as_str(postback.get("title")),
+            occurred_at=_from_epoch_auto(item.get("timestamp") or payload.get("time")),
+        )
+
     if event_type in (c.EVENT_TYPE_MESSAGE, "instagram.message.received"):
         item = payload.get("item") or {}
         message = item.get("message") or {}
         sender_id = _as_str((item.get("sender") or {}).get("id"))
-        if message.get("is_echo") or sender_id == external_account_id:
-            return None  # Ignore outbound echo messages.
+        if (
+            message.get("is_echo")
+            or message.get("is_deleted")
+            or sender_id == external_account_id
+        ):
+            return None
 
+        qr = (
+            message.get("quick_reply")
+            if isinstance(message.get("quick_reply"), dict)
+            else {}
+        )
         return InboundEvent(
             platform=c.PLATFORM_INSTAGRAM,
             event_type="instagram.message.received",
@@ -122,8 +221,10 @@ def to_inbound_event(
             external_event_id=external_event_id,
             external_event_key=f"message:{external_event_id}",
             sender_id=sender_id,
+            message_id=_as_str(message.get("mid")),
             text=message.get("text"),
-            occurred_at=_from_epoch(item.get("timestamp"), millis=True),
+            quick_reply_payload=_as_str(qr.get("payload")),
+            occurred_at=_from_epoch_auto(item.get("timestamp") or payload.get("time")),
         )
 
     return None
@@ -144,3 +245,10 @@ def _from_epoch(value: Any, *, millis: bool) -> datetime | None:
         return datetime.fromtimestamp(value / 1000 if millis else value, tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _from_epoch_auto(value: Any) -> datetime | None:
+    """Handle both Unix seconds (10 digits) and Unix milliseconds (13 digits)."""
+    if not isinstance(value, (int, float)):
+        return None
+    return _from_epoch(value, millis=(value > 10_000_000_000))
